@@ -111,6 +111,14 @@ class WsClient {
   /// wakes up and discards that connect's channel.
   int _generation = 0;
 
+  bool _foreground = true;
+  bool _connected = false;
+
+  /// The retry chain that stopped because the app was not in the foreground.
+  /// [resume] re-enters that chain with a fresh budget; [generation] keeps a
+  /// chain that was superseded meanwhile from waking up.
+  ({int generation, Future<void> Function() resume})? _parked;
+
   WsClient({
     Map<String, dynamic>? headers,
     String? baseHttpUrl,
@@ -146,6 +154,25 @@ class WsClient {
     _shouldReconnect = false;
     _currentRetry = 0;
     _generation++;
+    _parked = null;
+  }
+
+  /// True from a completed handshake until the next disconnect of the current
+  /// chain, discard, or close.
+  bool get isConnected => _connected;
+
+  /// Default true. While false, a dropped connection parks its retry chain
+  /// instead of spending budget; setForeground(true) resumes it with a fresh
+  /// budget. Synchronous; the resumed chain runs unawaited.
+  void setForeground(bool foreground) {
+    _foreground = foreground;
+    if (!foreground) return;
+    final parked = _parked;
+    if (parked == null) return;
+    _parked = null;
+    if (parked.generation != _generation || !_shouldReconnect) return;
+    diag('ws.resume', {});
+    unawaited(parked.resume());
   }
 
   /// Releases the channel. Closing one that never finished its handshake never
@@ -157,6 +184,7 @@ class WsClient {
     final channel = _channel;
     _subscription = null;
     _channel = null;
+    _connected = false;
 
     try {
       await subscription?.cancel().timeout(kWsCloseTimeout);
@@ -191,6 +219,7 @@ class WsClient {
     logD('WS connect (retry) session=${maskId(sessionId)} raw=${maskUrl(webSocketUrl)}');
     _shouldReconnect = true;
     _currentRetry = 0;
+    _parked = null;
     final generation = ++_generation;
     bool isCurrent() => generation == _generation && _shouldReconnect;
 
@@ -220,7 +249,21 @@ class WsClient {
       // connect() returns before the socket is open; ready completes only
       // after the handshake, so a failed connection throws here instead of
       // being mistaken for a live connection.
-      await channel.ready;
+      try {
+        await channel.ready;
+      } catch (_) {
+        // A channel that failed its handshake can never close cleanly, so
+        // leaving it in _channel would make the next retry's discard wait out
+        // kWsCloseTimeout. Release it in the background instead.
+        if (identical(_channel, channel)) _channel = null;
+        unawaited(
+          channel.sink
+              .close()
+              .timeout(kWsCloseTimeout)
+              .catchError((Object e) => logD('ws channel close failed: $e')),
+        );
+        rethrow;
+      }
       if (!isCurrent()) {
         // Superseded mid-handshake. The field may already hold a newer
         // chain's channel, so only this attempt's own socket is released.
@@ -270,6 +313,7 @@ class WsClient {
         // backoff). Cancelling on error keeps it to exactly one.
         cancelOnError: true,
       );
+      _connected = true;
 
       if (_currentRetry > 0) {
         diag('ws.reconnect.ok', {'attempts': _currentRetry});
@@ -323,6 +367,7 @@ class WsClient {
       return;
     }
 
+    _connected = false;
     logD('ws disconnected: $error (close code $closeCode)');
     diag('ws.disconnect', {
       'code': closeCode,
@@ -340,7 +385,7 @@ class WsClient {
       return;
     }
 
-    if (wsShouldRetry(_currentRetry, maxRetries)) {
+    Future<void> retry() async {
       _currentRetry += 1;
       onReconnectAttempt?.call(_currentRetry);
       await Future.delayed(
@@ -351,6 +396,24 @@ class WsClient {
         ),
       );
       await attemptConnect();
+    }
+
+    if (!_foreground) {
+      // The OS may cut the network while the screen is off, so retries made
+      // now would only burn the budget. Wait for the app to come back.
+      diag('ws.park', {'retry': _currentRetry});
+      _parked = (
+        generation: generation,
+        resume: () {
+          _currentRetry = 0;
+          return retry();
+        },
+      );
+      return;
+    }
+
+    if (wsShouldRetry(_currentRetry, maxRetries)) {
+      await retry();
     } else {
       // Distinguished from the close-code giveup above: this one means the
       // retry budget ran out, which is a different fix than a dead session.
