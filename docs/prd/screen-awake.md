@@ -29,6 +29,11 @@
 - 결정 3을 이루는 방식: (a) 앱이 resumed 가 아닐 때는 재시도 예산을 쓰지 않고 멈췄다가 resumed 에서 새 예산으로 재개, (b) giveup 은 그대로 두되 UI 를 reset 하지 않고 세션을 보존했다가 resumed 에서 재무장, 또는 다른 안. 기존 세대 가드(_generation)와의 상호작용을 반드시 다룰 것.
 - MethodChannel 이름·메서드 시그니처, 테스트에서 채널을 대체하는 방법.
 
+## 설계 게이트에서 사람이 답한 결정 (2026-11-28, sap answer — 모두 예)
+- D:292 결정 3은 방식 (a)로 구현한다: 비-resumed 동안에는 재시도 예산을 쓰지 않고 park 했다가, resumed 에서 새 예산으로 다시 시작한다.
+- D:293 MIC 세션이 비-resumed 동안 끝나면 정리는 바로 하고, 스낵바 안내만 resumed 시점으로 미룬다.
+- D:294 MethodChannel 은 `app.neemba.translation/screen_awake`, 메서드는 `enable`·`disable`(인자·반환 없음)로 한다. 테스트에서는 `screenAwakeProvider` override 로 대체한다.
+
 ## 범위 밖
 - foreground service, 알림, 매니페스트 권한 변경 (M2).
 - 재시도 예산 숫자 변경, 상태 표시줄(3번 항목) 개편, 스낵바 문구 변경.
