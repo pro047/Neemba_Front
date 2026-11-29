@@ -41,6 +41,12 @@ MicResumeAction micResumeAction({
       : MicResumeAction.none;
 }
 
+/// Whether the MIC tab may show a reconnect-attempt or reconnected snackbar.
+/// Off-screen toasts are dropped, not deferred: nobody saw the moment they
+/// describe, and the resume path reports the current state instead.
+bool micLinkToastAllowed({required bool mounted, required bool foreground}) =>
+    mounted && foreground;
+
 class MicTranslationTab extends ConsumerStatefulWidget {
   final AudioCaptureService audioCapture;
   final MicServerTtsService micTtsService;
@@ -476,7 +482,10 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                               onText: onText,
                               maxRetries: kWsMaxRetriesMic,
                               onReconnectAttempt: (attempt) {
-                                if (!mounted) {
+                                if (!micLinkToastAllowed(
+                                  mounted: mounted,
+                                  foreground: _isForeground,
+                                )) {
                                   return;
                                 }
                                 ScaffoldMessenger.of(context).showSnackBar(
@@ -488,7 +497,10 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                                 );
                               },
                               onReconnected: () {
-                                if (!mounted) {
+                                if (!micLinkToastAllowed(
+                                  mounted: mounted,
+                                  foreground: _isForeground,
+                                )) {
                                   return;
                                 }
                                 ScaffoldMessenger.of(context).showSnackBar(

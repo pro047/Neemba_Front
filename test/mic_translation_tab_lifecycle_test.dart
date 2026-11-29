@@ -23,6 +23,10 @@ import 'package:mvp/ws_client.dart';
 
 const String _sessionEnded = '세션이 종료되었습니다. 다시 시작해 주세요.';
 const String _recoveryFailed = '연결 복구 실패. 다시 시작해 주세요.';
+const String _retryPrefix = '연결 끊김. 재연결 시도 중...';
+const String _recovered = '연결이 복구되었습니다.';
+
+String _retryText(int attempt) => '$_retryPrefix ($attempt/$kWsMaxRetriesMic)';
 
 /// Hands out session 'mic-1' at once and records stops.
 class _FakeMicClient extends MicClient {
@@ -96,6 +100,9 @@ class _FakeWsClient extends WsClient {
   bool connectedOverride = true;
   int connectCalls = 0;
   final List<bool> foregroundCalls = <bool>[];
+  int stopReconnectingCalls = 0;
+  void Function(int attempt)? onReconnectAttempt;
+  void Function()? onReconnected;
   void Function(Object error)? onPermanentFailure;
 
   @override
@@ -114,6 +121,8 @@ class _FakeWsClient extends WsClient {
     void Function(Object error)? onPermanentFailure,
   }) async {
     connectCalls++;
+    this.onReconnectAttempt = onReconnectAttempt;
+    this.onReconnected = onReconnected;
     this.onPermanentFailure = onPermanentFailure;
   }
 
@@ -123,7 +132,9 @@ class _FakeWsClient extends WsClient {
   }
 
   @override
-  void stopReconnecting() {}
+  void stopReconnecting() {
+    stopReconnectingCalls++;
+  }
 
   @override
   Future<void> close() async {}
@@ -454,6 +465,223 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(wsClient.foregroundCalls, isEmpty);
+    });
+  });
+
+  /// Pumps 1s at a time for 30s so queued snackbars (4s each) get their turn,
+  /// and fails the moment any of [texts] is on screen.
+  Future<void> expectNeverShown(
+    WidgetTester tester,
+    List<String> texts,
+  ) async {
+    for (var second = 0; second < 30; second++) {
+      for (final text in texts) {
+        expect(
+          find.textContaining(text),
+          findsNothing,
+          reason: '"$text" shown at ${second}s',
+        );
+      }
+      await tester.pump(const Duration(seconds: 1));
+    }
+  }
+
+  group('재연결 토스트 (mic-bg-toast)', () {
+    testWidgets('AC-1 화면 꺼진 동안 재시도 후 세션 소실 → 복귀 시 종료 안내만 보인다', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      for (var attempt = 1; attempt <= 5; attempt++) {
+        wsClient.onReconnectAttempt!(attempt);
+      }
+      nodeWs.onSessionLost!('x');
+      await tester.pump();
+      expect(micClient.stoppedSessions, ['mic-1']);
+
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+
+      // The first snackbar after resume is the end notice, not a stale retry.
+      expect(find.text(_sessionEnded), findsOneWidget);
+      await expectNeverShown(tester, [_retryPrefix]);
+    });
+
+    testWidgets('AC-2 화면 꺼진 동안 재시도 후 복구 → 복귀해도 재시도·복구 토스트가 없다', (
+      tester,
+    ) async {
+      final container = await mountTab(tester);
+      await tapStart(tester);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      wsClient.onReconnectAttempt!(1);
+      wsClient.onReconnectAttempt!(2);
+      wsClient.onReconnected!();
+      await tester.pump();
+
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+
+      await expectNeverShown(tester, [_retryPrefix, _recovered]);
+      expect(micClient.stoppedSessions, isEmpty);
+      expect(
+        container.read(micScreenFlowProvider).value?.status,
+        ScreenState.succeed,
+      );
+    });
+
+    testWidgets('AC-3 inactive 에서도 재시도·복구 토스트를 띄우지 않는다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      // inactive keeps frames on, so a snackbar shown now would be built.
+      await _setLifecycle(AppLifecycleState.inactive);
+      wsClient.onReconnectAttempt!(1);
+      wsClient.onReconnected!();
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining(_retryPrefix), findsNothing);
+      expect(find.text(_recovered), findsNothing);
+      await expectNeverShown(tester, [_retryPrefix, _recovered]);
+
+      // Lifecycle state outlives the test; leave it foreground for the next.
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('AC-4 foreground 에서는 재시도·복구 토스트가 그대로 보인다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      wsClient.onReconnectAttempt!(1);
+      await tester.pump();
+      expect(find.text(_retryText(1)), findsOneWidget);
+
+      wsClient.onReconnected!();
+      var recoveredSeen = false;
+      for (var second = 0; second < 30 && !recoveredSeen; second++) {
+        await tester.pump(const Duration(seconds: 1));
+        recoveredSeen = find.text(_recovered).evaluate().isNotEmpty;
+      }
+      expect(recoveredSeen, isTrue, reason: '대기열이 빠진 뒤 복구 토스트가 보여야 한다');
+      expect(find.textContaining(_retryPrefix), findsNothing);
+    });
+
+    testWidgets('AC-5 복귀 뒤의 재시도부터는 토스트가 다시 보인다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(micClient.stoppedSessions, isEmpty);
+
+      wsClient.onReconnectAttempt!(3);
+      await tester.pump();
+
+      expect(find.text(_retryText(3)), findsOneWidget);
+    });
+
+    testWidgets('AC-6 화면 꺼진 동안 재시도를 받아도 탭은 재시도 루프를 건드리지 않는다', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      for (var attempt = 1; attempt <= 3; attempt++) {
+        wsClient.onReconnectAttempt!(attempt);
+      }
+      await tester.pump();
+
+      expect(wsClient.foregroundCalls, isEmpty);
+      expect(wsClient.stopReconnectingCalls, 0);
+      expect(wsClient.connectCalls, 1);
+      expect(micClient.stoppedSessions, isEmpty);
+
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(wsClient.foregroundCalls, isEmpty);
+      expect(wsClient.stopReconnectingCalls, 0);
+    });
+
+    group('경계', () {
+      testWidgets('AC-5 막힌 재시도는 복귀 뒤에 보류분으로 나오지 않는다', (tester) async {
+        await mountTab(tester);
+        await tapStart(tester);
+
+        await _setLifecycle(AppLifecycleState.paused);
+        wsClient.onReconnectAttempt!(1);
+        wsClient.onReconnectAttempt!(2);
+        await tester.pump();
+        await _setLifecycle(AppLifecycleState.resumed);
+        await tester.pump();
+
+        wsClient.onReconnectAttempt!(3);
+        await tester.pump();
+
+        // Dropped, not deferred: only the post-resume attempt is on screen.
+        expect(find.text(_retryText(3)), findsOneWidget);
+        await expectNeverShown(tester, [_retryText(1), _retryText(2)]);
+      });
+
+      testWidgets('AC-3 hidden 에서도 재시도·복구 토스트를 띄우지 않는다', (tester) async {
+        await mountTab(tester);
+        await tapStart(tester);
+
+        await _setLifecycle(AppLifecycleState.hidden);
+        wsClient.onReconnectAttempt!(1);
+        wsClient.onReconnected!();
+        await tester.pump();
+
+        await _setLifecycle(AppLifecycleState.resumed);
+        await tester.pump();
+        await expectNeverShown(tester, [_retryPrefix, _recovered]);
+      });
+
+      testWidgets('AC-1 같은 회차가 중복으로 와도 화면 꺼진 동안은 하나도 쌓이지 않는다', (
+        tester,
+      ) async {
+        await mountTab(tester);
+        await tapStart(tester);
+
+        await _setLifecycle(AppLifecycleState.paused);
+        wsClient.onReconnectAttempt!(1);
+        wsClient.onReconnectAttempt!(1);
+        await tester.pump();
+        await _setLifecycle(AppLifecycleState.resumed);
+        await tester.pump();
+
+        expect(find.byType(SnackBar), findsNothing);
+        await expectNeverShown(tester, [_retryPrefix]);
+      });
+
+      testWidgets('AC-4 탭을 떠난 뒤 재시도·복구 콜백이 와도 예외가 없다', (tester) async {
+        await mountTab(tester);
+        await tapStart(tester);
+        final onAttempt = wsClient.onReconnectAttempt!;
+        final onReconnected = wsClient.onReconnected!;
+
+        await swipeAway(tester);
+        onAttempt(1);
+        onReconnected();
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.textContaining(_retryPrefix), findsNothing);
+        expect(find.text(_recovered), findsNothing);
+      });
+    });
+  });
+
+  group('micLinkToastAllowed', () {
+    test('AC-7 mounted·foreground 둘 다 참일 때만 토스트를 허용한다', () {
+      expect(micLinkToastAllowed(mounted: true, foreground: true), isTrue);
+      expect(micLinkToastAllowed(mounted: true, foreground: false), isFalse);
+      expect(micLinkToastAllowed(mounted: false, foreground: true), isFalse);
+      expect(micLinkToastAllowed(mounted: false, foreground: false), isFalse);
     });
   });
 
