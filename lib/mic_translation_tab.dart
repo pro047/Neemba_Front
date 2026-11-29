@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:mvp/audio_capture_service.dart';
 import 'package:mvp/language_option.dart';
+import 'package:mvp/link_status.dart';
 import 'package:mvp/diagnostics.dart';
 import 'package:mvp/listen_service.dart';
 import 'package:mvp/log.dart';
@@ -42,12 +43,6 @@ MicResumeAction micResumeAction({
       ? MicResumeAction.showPendingNotice
       : MicResumeAction.none;
 }
-
-/// Whether the MIC tab may show a reconnect-attempt or reconnected snackbar.
-/// Off-screen toasts are dropped, not deferred: nobody saw the moment they
-/// describe, and the resume path reports the current state instead.
-bool micLinkToastAllowed({required bool mounted, required bool foreground}) =>
-    mounted && foreground;
 
 class MicTranslationTab extends ConsumerStatefulWidget {
   final AudioCaptureService audioCapture;
@@ -87,6 +82,13 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
   String? _pendingEndNotice;
   List<String> texts = <String>[];
   bool _isStartingMic = false;
+  LinkStatus? _linkStatus;
+
+  // Callbacks outlive the State, so every one goes through the mounted guard.
+  void _applyLinkEvent(LinkEvent event) {
+    if (!mounted) return;
+    setState(() => _linkStatus = linkStatusAfter(_linkStatus, event));
+  }
 
   TargetLanguageOption get _targetLanguage =>
       targetLanguageOptionForCode(targetLangCode);
@@ -498,6 +500,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                             // Flip the screen before the socket work, matching
                             // the URL tab: connectWithRetry throwing must land
                             // in catch, not overwrite the failure state.
+                            _applyLinkEvent(LinkEvent.sessionStarted);
                             ref.read(micScreenFlowProvider.notifier).start();
                             screenAwake.hold(_awakeOwner);
                             unawaited(
@@ -512,34 +515,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                               webSocketUrl: session.webSocketUrl,
                               onText: onText,
                               maxRetries: kWsMaxRetriesMic,
-                              onReconnectAttempt: (attempt) {
-                                if (!micLinkToastAllowed(
-                                  mounted: mounted,
-                                  foreground: _isForeground,
-                                )) {
-                                  return;
-                                }
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      '연결 끊김. 재연결 시도 중... ($attempt/$kWsMaxRetriesMic)',
-                                    ),
-                                  ),
-                                );
-                              },
-                              onReconnected: () {
-                                if (!micLinkToastAllowed(
-                                  mounted: mounted,
-                                  foreground: _isForeground,
-                                )) {
-                                  return;
-                                }
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('연결이 복구되었습니다.'),
-                                  ),
-                                );
-                              },
+                              onReconnectAttempt: (_) => _applyLinkEvent(
+                                LinkEvent.reconnectAttempt,
+                              ),
+                              onReconnected: () =>
+                                  _applyLinkEvent(LinkEvent.reconnected),
+                              onParked: () => _applyLinkEvent(LinkEvent.parked),
                               onPermanentFailure: (error) {
                                 if (!mounted) {
                                   return;
@@ -559,7 +540,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                             }
 
                             texts = [];
-                            setState(() {});
+                            setState(() {
+                              _linkStatus = linkStatusAfter(
+                                _linkStatus,
+                                LinkEvent.firstConnected,
+                              );
+                            });
 
                             logD(ref.read(inputStateProvider.notifier).state);
                           } catch (error) {
@@ -628,6 +614,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                 ),
               ],
             ),
+            LinkStatusLine(status: _linkStatus),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,

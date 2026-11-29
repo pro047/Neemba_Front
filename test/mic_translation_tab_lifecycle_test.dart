@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mvp/api_config.dart';
 import 'package:mvp/audio_capture_service.dart';
+import 'package:mvp/link_status.dart';
 import 'package:mvp/listen_service.dart';
 import 'package:mvp/mic_client.dart';
 import 'package:mvp/mic_server_tts_service.dart';
@@ -30,7 +31,13 @@ const String _recoveryFailed = '연결 복구 실패. 다시 시작해 주세요
 const String _retryPrefix = '연결 끊김. 재연결 시도 중...';
 const String _recovered = '연결이 복구되었습니다.';
 
-String _retryText(int attempt) => '$_retryPrefix ($attempt/$kWsMaxRetriesMic)';
+/// The text on the link status line, or null when no line is on screen.
+String? _lineText(WidgetTester tester) {
+  final finder = find.byKey(LinkStatusLine.lineKey);
+  if (finder.evaluate().isEmpty) return null;
+  final text = tester.widget<Text>(finder);
+  return text.data ?? text.textSpan?.toPlainText();
+}
 
 /// Hands out session 'mic-1' at once and records stops.
 class _FakeMicClient extends MicClient {
@@ -109,6 +116,13 @@ class _FakeWsClient extends WsClient {
   void Function(int attempt)? onReconnectAttempt;
   void Function()? onReconnected;
   void Function(Object error)? onPermanentFailure;
+  void Function()? onParked;
+
+  /// The maxRetries of every connectWithRetry call, in order.
+  final List<int?> maxRetriesSeen = <int?>[];
+
+  /// While set and not completed, the first connect is still in flight.
+  Completer<void>? connectGate;
 
   @override
   bool get isConnected => connectedOverride;
@@ -118,17 +132,24 @@ class _FakeWsClient extends WsClient {
     required String sessionId,
     required String webSocketUrl,
     required void Function(String) onText,
-    required int maxRetries,
+    required int? maxRetries,
     Duration initialBackoff = const Duration(seconds: 1),
     Duration maxBackoff = kWsMaxBackoff,
     void Function(int attempt)? onReconnectAttempt,
     void Function()? onReconnected,
     void Function(Object error)? onPermanentFailure,
+    void Function()? onParked,
   }) async {
     connectCalls++;
+    maxRetriesSeen.add(maxRetries);
     this.onReconnectAttempt = onReconnectAttempt;
     this.onReconnected = onReconnected;
     this.onPermanentFailure = onPermanentFailure;
+    this.onParked = onParked;
+    final gate = connectGate;
+    if (gate != null) {
+      await gate.future;
+    }
     if (throwOnConnect) {
       throw Exception('handshake failed');
     }
@@ -597,25 +618,30 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('AC-4 foreground 에서는 재시도·복구 토스트가 그대로 보인다', (tester) async {
+    // link-status (PRD 결정 6): foreground 에서도 재시도·복구 토스트는 없고
+    // 상태 줄만 바뀐다. 원래 기대("토스트가 그대로 보인다")를 반전했다.
+    testWidgets('AC-4 foreground 에서도 재시도·복구 토스트 대신 상태 줄만 바뀐다', (
+      tester,
+    ) async {
       await mountTab(tester);
       await tapStart(tester);
 
       wsClient.onReconnectAttempt!(1);
       await tester.pump();
-      expect(find.text(_retryText(1)), findsOneWidget);
+      expect(find.textContaining(_retryPrefix), findsNothing);
+      expect(_lineText(tester), '재연결 중');
 
       wsClient.onReconnected!();
-      var recoveredSeen = false;
-      for (var second = 0; second < 30 && !recoveredSeen; second++) {
-        await tester.pump(const Duration(seconds: 1));
-        recoveredSeen = find.text(_recovered).evaluate().isNotEmpty;
-      }
-      expect(recoveredSeen, isTrue, reason: '대기열이 빠진 뒤 복구 토스트가 보여야 한다');
-      expect(find.textContaining(_retryPrefix), findsNothing);
+      await tester.pump();
+      expect(_lineText(tester), '연결됨');
+      await expectNeverShown(tester, [_retryPrefix, _recovered]);
+      expect(find.byType(SnackBar), findsNothing);
     });
 
-    testWidgets('AC-5 복귀 뒤의 재시도부터는 토스트가 다시 보인다', (tester) async {
+    // link-status: 원래 기대("복귀 뒤 재시도부터 토스트가 다시 보인다")를 반전했다.
+    testWidgets('AC-5 복귀 뒤의 재시도도 토스트 없이 상태 줄이 재연결 중이 된다', (
+      tester,
+    ) async {
       await mountTab(tester);
       await tapStart(tester);
 
@@ -627,7 +653,9 @@ void main() {
       wsClient.onReconnectAttempt!(3);
       await tester.pump();
 
-      expect(find.text(_retryText(3)), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(_lineText(tester), '재연결 중');
+      await expectNeverShown(tester, [_retryPrefix]);
     });
 
     testWidgets('AC-6 화면 꺼진 동안 재시도를 받아도 탭은 재시도 루프를 건드리지 않는다', (
@@ -668,9 +696,11 @@ void main() {
         wsClient.onReconnectAttempt!(3);
         await tester.pump();
 
-        // Dropped, not deferred: only the post-resume attempt is on screen.
-        expect(find.text(_retryText(3)), findsOneWidget);
-        await expectNeverShown(tester, [_retryText(1), _retryText(2)]);
+        // link-status: no toast at all now, before or after resume — the
+        // status line carries the state instead.
+        expect(find.byType(SnackBar), findsNothing);
+        expect(_lineText(tester), '재연결 중');
+        await expectNeverShown(tester, [_retryPrefix]);
       });
 
       testWidgets('AC-3 hidden 에서도 재시도·복구 토스트를 띄우지 않는다', (tester) async {
@@ -719,15 +749,6 @@ void main() {
         expect(find.textContaining(_retryPrefix), findsNothing);
         expect(find.text(_recovered), findsNothing);
       });
-    });
-  });
-
-  group('micLinkToastAllowed', () {
-    test('AC-7 mounted·foreground 둘 다 참일 때만 토스트를 허용한다', () {
-      expect(micLinkToastAllowed(mounted: true, foreground: true), isTrue);
-      expect(micLinkToastAllowed(mounted: true, foreground: false), isFalse);
-      expect(micLinkToastAllowed(mounted: false, foreground: true), isFalse);
-      expect(micLinkToastAllowed(mounted: false, foreground: false), isFalse);
     });
   });
 
@@ -1008,6 +1029,165 @@ void main() {
 
       expect(find.text(kNotificationPermissionNotice), findsNothing);
       expect(listenPlatform.count('start:microphoneMediaPlayback'), 1);
+    });
+  });
+
+  group('연결 상태 줄 (link-status)', () {
+    Future<void> tapStop(WidgetTester tester) async {
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Stop'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('AC-221 Start 전 줄 없음 → 첫 연결 중 재연결 중 → 완료 후 연결됨, MIC 예산 유지', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      expect(find.byKey(LinkStatusLine.lineKey), findsNothing);
+
+      wsClient.connectGate = Completer<void>();
+      await tapStart(tester);
+      expect(_lineText(tester), '재연결 중', reason: '첫 연결 완료 전');
+
+      wsClient.connectGate!.complete();
+      await tester.pumpAndSettle();
+      expect(_lineText(tester), '연결됨');
+
+      expect(wsClient.maxRetriesSeen, [kWsMaxRetriesMic]);
+      expect(wsClient.maxRetriesSeen, [6]);
+    });
+
+    testWidgets('AC-222 foreground 재시도 → 재연결 중, 복구 → 연결됨, 30초 토스트 0개', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+      expect(_lineText(tester), '연결됨');
+
+      wsClient.onReconnectAttempt!(1);
+      await tester.pump();
+      expect(_lineText(tester), '재연결 중');
+      expect(find.byType(SnackBar), findsNothing);
+
+      wsClient.onReconnected!();
+      await tester.pump();
+      expect(_lineText(tester), '연결됨');
+
+      for (var second = 0; second < 30; second++) {
+        expect(find.byType(SnackBar), findsNothing, reason: 'snackbar at ${second}s');
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('AC-223 paused 동안 재시도 5번·복구 → 복귀 후 연결됨 하나, 토스트 0개', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      for (var attempt = 1; attempt <= 5; attempt++) {
+        wsClient.onReconnectAttempt!(attempt);
+      }
+      wsClient.onReconnected!();
+      await tester.pump();
+
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+
+      expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget);
+      expect(_lineText(tester), '연결됨');
+      expect(find.byType(SnackBar), findsNothing);
+      await expectNeverShown(tester, [_retryPrefix, _recovered]);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('AC-224 영구 실패는 종료 토스트 정확히 1개, 세션 정지, 줄 없음', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      wsClient.onPermanentFailure!('x');
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(find.text(_recoveryFailed), findsOneWidget);
+      expect(micClient.stoppedSessions, ['mic-1']);
+      expect(find.byKey(LinkStatusLine.lineKey), findsNothing);
+    });
+
+    testWidgets('AC-225 Stop 후 줄 없음, 세션 중 줄은 Target Language 아래·Stop 위', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      final line = tester.getRect(find.byKey(LinkStatusLine.lineKey));
+      final target = tester.getRect(find.text('Target Language'));
+      final stop = tester.getRect(find.widgetWithText(ElevatedButton, 'Stop'));
+      expect(line.top, greaterThanOrEqualTo(target.bottom));
+      expect(line.bottom, lessThanOrEqualTo(stop.top));
+      expect(tester.takeException(), isNull);
+
+      await tapStop(tester);
+      expect(find.byKey(LinkStatusLine.lineKey), findsNothing);
+    });
+
+    testWidgets('AC-225 경계: Stop 뒤 다시 Start 하면 이전 연결됨이 남지 않는다', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+      await tapStop(tester);
+
+      wsClient.connectGate = Completer<void>();
+      await tapStart(tester);
+      expect(_lineText(tester), '재연결 중');
+
+      wsClient.connectGate!.complete();
+      await tester.pumpAndSettle();
+      expect(_lineText(tester), '연결됨');
+    });
+
+    testWidgets('AC-226 onParked → 끊김, 이어서 재시도 → 재연결 중', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+      expect(wsClient.onParked, isNotNull, reason: '두 탭 모양을 맞춰 onParked 를 넘긴다');
+
+      wsClient.onParked!();
+      await tester.pump();
+      expect(_lineText(tester), '끊김');
+
+      wsClient.onReconnectAttempt!(1);
+      await tester.pump();
+      expect(_lineText(tester), '재연결 중');
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('AC-226 경계: 첫 연결 중에 재시도가 먼저 오면 완료 뒤에도 재연결 중', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      wsClient.connectGate = Completer<void>();
+      await tapStart(tester);
+
+      wsClient.onReconnectAttempt!(1);
+      await tester.pump();
+      wsClient.connectGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(_lineText(tester), '재연결 중');
+    });
+
+    testWidgets('AC-226 경계: 탭을 떠난 뒤 onParked 가 와도 예외가 없다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+      final onParked = wsClient.onParked!;
+
+      await swipeAway(tester);
+      onParked();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
     });
   });
 }
