@@ -6,11 +6,13 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:mvp/audio_capture_service.dart';
 import 'package:mvp/language_option.dart';
 import 'package:mvp/diagnostics.dart';
+import 'package:mvp/listen_service.dart';
 import 'package:mvp/log.dart';
 import 'package:mvp/mic_client.dart';
 import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/node_ws_client.dart';
 import 'package:mvp/provider/input_state_provider.dart';
+import 'package:mvp/provider/listen_service_provider.dart';
 import 'package:mvp/provider/mic_client_provider.dart';
 import 'package:mvp/provider/mic_result_provider.dart';
 import 'package:mvp/provider/node_ws_client_provider.dart';
@@ -78,6 +80,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
   micResultController;
   late final ScreenFlowController screenFlowController;
   late final ScreenAwakeController screenAwake;
+  late final ListenServiceController listenService;
   bool _isForeground = true;
   // Session-end notice held back while the app is not in the foreground; the
   // cleanup itself is not deferred, only the snackbar.
@@ -98,6 +101,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
     micResultController = ref.read(micResultProvider.notifier);
     screenFlowController = ref.read(micScreenFlowProvider.notifier);
     screenAwake = ref.read(screenAwakeProvider);
+    listenService = ref.read(listenServiceProvider);
     _isForeground = isAppForeground(WidgetsBinding.instance.lifecycleState);
     _initAudioCapture();
     super.initState();
@@ -145,11 +149,27 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
     }
   }
 
+  /// Reads the notification status without blocking Start. Uses only the
+  /// controller cached in initState (never `ref`) because it outlives awaits.
+  Future<void> _noticeIfNotificationDenied() async {
+    final status = await listenService.notificationPermissionStatus();
+    if (!mounted) {
+      // Not claimed, so the next Start still gets its chance.
+      return;
+    }
+    if (listenService.claimNotificationNotice(status)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(kNotificationPermissionNotice)),
+      );
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     // Idempotent: a State that never held the screen awake releases nothing.
     screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
     // Swiping to the other tab disposes this State. `ref` is already unsafe
     // here (Riverpod throws once the widget is deactivated), so dispose talks
     // only to the notifiers cached in initState.
@@ -213,6 +233,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
     // hardware, and only then touch sockets and the server. Anything that can
     // block on the network must sit behind the microphone being released.
     screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
     wsClient.stopReconnecting();
     // Stamped per stage, not just at the ends. When the session-ended snackbar
     // failed to appear on 2026-08-20 the two candidates were "too slow to see"
@@ -268,6 +289,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
     String? snackBarMessage,
   }) async {
     screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
     if (!mounted) {
       // dispose() owns the teardown once we are unmounted.
       return;
@@ -413,6 +435,9 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                             _setStartingMic(true);
                             ref.read(inputStateProvider.notifier).state =
                                 InputState.mic;
+                            // Not awaited: an unmocked channel reply can land
+                            // outside fake-async.
+                            unawaited(_noticeIfNotificationDenied());
 
                             await micClient.startMic(
                               // The controller, not `ref`: this await can
@@ -475,6 +500,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                             // in catch, not overwrite the failure state.
                             ref.read(micScreenFlowProvider.notifier).start();
                             screenAwake.hold(_awakeOwner);
+                            unawaited(
+                              listenService.start(
+                                _awakeOwner,
+                                ListenServiceType.microphoneMediaPlayback,
+                              ),
+                            );
 
                             await wsClient.connectWithRetry(
                               sessionId: session.sessionId,

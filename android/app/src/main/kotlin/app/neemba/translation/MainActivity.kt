@@ -1,9 +1,14 @@
 package app.neemba.translation
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -11,17 +16,20 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val recordRequestCode = 101
+    private val startTimeoutMs = 5000L
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        if (
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.RECORD_AUDIO),
-                recordRequestCode,
-            )
+        // One dialog batch for everything the app needs up front. The result is
+        // not observed here: Dart only reads the status again at Start.
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missing = wanted.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), recordRequestCode)
         }
         super.configureFlutterEngine(flutterEngine)
 
@@ -39,5 +47,65 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.neemba.translation/listen_service")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> startListenService(call.argument<String>("type"), result)
+                    "stop" -> {
+                        stopService(Intent(this, ListenService::class.java))
+                        result.success(null)
+                    }
+                    "notificationPermissionStatus" -> {
+                        val enabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+                        result.success(if (enabled) "granted" else "denied")
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun startListenService(type: String?, result: MethodChannel.Result) {
+        val listenType = type ?: "mediaPlayback"
+        val needsMic = listenType == "microphoneMediaPlayback"
+        if (needsMic &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            result.success(false)
+            return
+        }
+
+        // The reply is sent at most once: by the service callback or by the timeout.
+        var replied = false
+        val handler = Handler(Looper.getMainLooper())
+        val timeout = Runnable {
+            if (!replied) {
+                replied = true
+                ListenService.onStartResult = null
+                result.success(false)
+            }
+        }
+        ListenService.onStartResult = { ok ->
+            if (!replied) {
+                replied = true
+                handler.removeCallbacks(timeout)
+                result.success(ok)
+            }
+        }
+        try {
+            // startService, not startForegroundService: see DESIGN §1.1.
+            startService(
+                Intent(this, ListenService::class.java)
+                    .setAction(ListenService.ACTION_START)
+                    .putExtra(ListenService.EXTRA_TYPE, listenType),
+            )
+        } catch (e: Exception) {
+            replied = true
+            ListenService.onStartResult = null
+            result.success(false)
+            return
+        }
+        handler.postDelayed(timeout, startTimeoutMs)
     }
 }
