@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -6,6 +8,8 @@ import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:mvp/api_config.dart';
+import 'package:mvp/listen_service.dart';
+import 'package:mvp/provider/listen_service_provider.dart';
 import 'package:mvp/provider/rest_client_provider.dart';
 import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
@@ -97,6 +101,44 @@ class _RecordingPlatform implements ScreenAwakePlatform {
   }
 }
 
+/// Records every listen-service platform call as `start:<wireName>` /
+/// `stop` / `status`.
+class _FakeListenPlatform implements ListenServicePlatform {
+  bool startResult = true;
+  NotificationPermissionStatus permission =
+      NotificationPermissionStatus.granted;
+  Completer<void>? startGate;
+  Completer<void>? statusGate;
+  final List<String> calls = <String>[];
+
+  int count(String call) => calls.where((c) => c == call).length;
+
+  @override
+  Future<bool> start(ListenServiceType type) async {
+    calls.add('start:${type.wireName}');
+    final gate = startGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    return startResult;
+  }
+
+  @override
+  Future<void> stop() async {
+    calls.add('stop');
+  }
+
+  @override
+  Future<NotificationPermissionStatus> notificationPermissionStatus() async {
+    calls.add('status');
+    final gate = statusGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    return permission;
+  }
+}
+
 /// Delivers a lifecycle change the way the engine does, through the
 /// `flutter/lifecycle` channel (handleAppLifecycleStateChanged is protected).
 Future<void> _setLifecycle(AppLifecycleState state) async {
@@ -114,6 +156,8 @@ void main() {
   late _RecordingPlatform platform;
   late ScreenAwakeController screenAwake;
   late TextToSpeechService tts;
+  late _FakeListenPlatform listenPlatform;
+  late ListenServiceController listenService;
 
   setUpAll(() {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -131,6 +175,8 @@ void main() {
     platform = _RecordingPlatform();
     screenAwake = ScreenAwakeController(platform);
     tts = TextToSpeechService(FlutterTts());
+    listenPlatform = _FakeListenPlatform();
+    listenService = ListenServiceController(listenPlatform);
   });
 
   // Inline: `Override` is not exported from the flutter_riverpod barrel.
@@ -139,6 +185,7 @@ void main() {
       restClientProvider.overrideWithValue(restClient),
       rtmpWsClientProvider.overrideWithValue(wsClient),
       screenAwakeProvider.overrideWithValue(screenAwake),
+      listenServiceProvider.overrideWithValue(listenService),
     ],
     child: MaterialApp(home: Scaffold(body: child)),
   );
@@ -224,6 +271,9 @@ void main() {
   });
 
   testWidgets('AC-15 생명주기를 WsClient.setForeground로 전달한다', (tester) async {
+    // Without a running listen service the tab keeps the M1 behaviour; with
+    // one, paused stays foreground (AC-112).
+    listenPlatform.startResult = false;
     await mountTab(tester);
     await tapStart(tester);
 
@@ -285,6 +335,264 @@ void main() {
       await tester.pump();
 
       expect(wsClient.foregroundCalls, before, reason: 'dispose에서 removeObserver');
+    });
+  });
+
+  group('화면 끈 채 듣기 (fgs-listen)', () {
+    Future<void> tapStop(WidgetTester tester) async {
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Stop'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('AC-108 Start에서 mediaPlayback 서비스를 띄우고 Stop에서 내린다', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      expect(listenPlatform.count('start:mediaPlayback'), 1);
+      expect(listenPlatform.count('start:microphoneMediaPlayback'), 0);
+      expect(listenPlatform.count('stop'), 0);
+      expect(listenService.isHeld, isTrue);
+      expect(listenService.isRunning, isTrue);
+
+      await tapStop(tester);
+
+      expect(listenPlatform.count('start:mediaPlayback'), 1);
+      expect(listenPlatform.count('stop'), 1);
+      expect(listenService.isHeld, isFalse);
+      expect(listenService.isRunning, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('AC-108 경계: Stop 뒤 다시 Start하면 다시 띄운다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+      await tapStop(tester);
+      await tapStart(tester);
+
+      expect(listenPlatform.count('start:mediaPlayback'), 2);
+      expect(listenPlatform.count('stop'), 1);
+      expect(listenService.isRunning, isTrue);
+    });
+
+    testWidgets('AC-109 세션 중 탭을 떠나면 서비스를 내린다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      await swipeAway(tester);
+
+      expect(listenPlatform.count('start:mediaPlayback'), 1);
+      expect(listenPlatform.count('stop'), 1);
+      expect(listenService.isHeld, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('AC-109 경계: start 응답 전에 탭을 떠나도 stop이 start 뒤에 나간다', (
+      tester,
+    ) async {
+      listenPlatform.startGate = Completer<void>();
+      await mountTab(tester);
+      await tapStart(tester);
+      expect(listenService.isRunning, isFalse, reason: '응답 전');
+
+      await swipeAway(tester);
+      listenPlatform.startGate!.complete();
+      await tester.pumpAndSettle();
+
+      final serviceCalls =
+          listenPlatform.calls.where((c) => c != 'status').toList();
+      expect(serviceCalls, ['start:mediaPlayback', 'stop']);
+      expect(listenService.isRunning, isFalse);
+      expect(listenService.isHeld, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('AC-110 재연결 포기(giveup)에서 서비스를 내린다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      wsClient.onPermanentFailure!('x');
+      await tester.pumpAndSettle();
+
+      expect(listenPlatform.count('stop'), 1);
+      expect(listenService.isHeld, isFalse);
+      expect(listenService.isRunning, isFalse);
+    });
+
+    testWidgets('AC-111 첫 연결 실패에서 start와 stop이 한 번씩 짝을 이룬다', (tester) async {
+      wsClient.throwOnConnect = true;
+      await mountTab(tester);
+
+      await tapStart(tester);
+
+      expect(listenPlatform.count('start:mediaPlayback'), 1);
+      expect(listenPlatform.count('stop'), 1);
+      expect(listenService.isHeld, isFalse);
+      expect(find.text('세션 시작에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
+    });
+
+    testWidgets('AC-112 서비스 실행 중이면 paused에서도 WsClient를 foreground로 둔다', (
+      tester,
+    ) async {
+      await mountTab(tester);
+      await tapStart(tester);
+      expect(listenService.isRunning, isTrue);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      expect(wsClient.foregroundCalls.last, isTrue);
+
+      await _setLifecycle(AppLifecycleState.inactive);
+      expect(wsClient.foregroundCalls.last, isTrue);
+
+      // Lifecycle state outlives the test; leave it foreground for the next.
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(wsClient.foregroundCalls.last, isTrue);
+    });
+
+    testWidgets('AC-112 경계: start 응답이 paused 뒤에 와도 foreground로 다시 맞춘다', (
+      tester,
+    ) async {
+      listenPlatform.startGate = Completer<void>();
+      await mountTab(tester);
+      await tapStart(tester);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      expect(wsClient.foregroundCalls.last, isFalse, reason: '아직 서비스가 없다');
+
+      listenPlatform.startGate!.complete();
+      await tester.pump();
+      expect(listenService.isRunning, isTrue);
+      expect(wsClient.foregroundCalls.last, isTrue, reason: 'start 응답 뒤 _syncWsForeground');
+
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+    });
+
+    testWidgets('AC-112 경계: Stop 뒤 paused는 다시 비-foreground(park)다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+      await tapStop(tester);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      expect(wsClient.foregroundCalls.last, isFalse);
+
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(wsClient.foregroundCalls.last, isTrue);
+    });
+
+    testWidgets('AC-113 서비스 시작 실패면 paused에서 지금처럼 park한다', (tester) async {
+      listenPlatform.startResult = false;
+      await mountTab(tester);
+      await tapStart(tester);
+      expect(listenService.isRunning, isFalse);
+      expect(listenService.isHeld, isTrue);
+
+      await _setLifecycle(AppLifecycleState.paused);
+      expect(wsClient.foregroundCalls.last, isFalse);
+
+      await _setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(wsClient.foregroundCalls.last, isTrue);
+    });
+
+    testWidgets('AC-114 알림 거부면 첫 Start에만 안내하고 세션은 시작한다', (tester) async {
+      listenPlatform.permission = NotificationPermissionStatus.denied;
+      final container = await mountTab(tester);
+
+      await tapStart(tester);
+      expect(find.text(kNotificationPermissionNotice), findsOneWidget);
+      expect(
+        container.read(rtmpScreenFlowProvider).value?.status,
+        ScreenState.succeed,
+      );
+      expect(listenPlatform.count('start:mediaPlayback'), 1);
+      expect(listenPlatform.count('status'), greaterThanOrEqualTo(1));
+
+      await tapStop(tester);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.text(kNotificationPermissionNotice), findsNothing);
+
+      await tapStart(tester);
+      expect(find.text(kNotificationPermissionNotice), findsNothing, reason: '앱 실행당 한 번');
+      expect(
+        container.read(rtmpScreenFlowProvider).value?.status,
+        ScreenState.succeed,
+      );
+      expect(listenPlatform.count('start:mediaPlayback'), 2);
+    });
+
+    testWidgets('AC-114 알림 허용이면 안내가 없다', (tester) async {
+      listenPlatform.permission = NotificationPermissionStatus.granted;
+      await mountTab(tester);
+
+      await tapStart(tester);
+
+      expect(listenPlatform.count('status'), greaterThanOrEqualTo(1));
+      expect(find.text(kNotificationPermissionNotice), findsNothing);
+      expect(listenPlatform.count('start:mediaPlayback'), 1);
+    });
+
+    testWidgets('AC-114 권한 상태를 모르면(unavailable) 안내가 없다', (tester) async {
+      listenPlatform.permission = NotificationPermissionStatus.unavailable;
+      await mountTab(tester);
+
+      await tapStart(tester);
+
+      expect(listenPlatform.count('status'), greaterThanOrEqualTo(1));
+      expect(find.text(kNotificationPermissionNotice), findsNothing);
+    });
+
+    testWidgets('AC-114 경계: 다른 탭이 이미 안내했으면 이 탭도 안내하지 않는다', (
+      tester,
+    ) async {
+      listenPlatform.permission = NotificationPermissionStatus.denied;
+      // The MIC tab shares this controller; it already showed the notice.
+      expect(
+        listenService.claimNotificationNotice(NotificationPermissionStatus.denied),
+        isTrue,
+      );
+      await mountTab(tester);
+
+      await tapStart(tester);
+
+      expect(find.text(kNotificationPermissionNotice), findsNothing);
+      expect(listenPlatform.count('start:mediaPlayback'), 1);
+    });
+
+    testWidgets('AC-114 경계: 상태 응답 전에 탭을 떠나면 안내 기회를 소비하지 않는다', (
+      tester,
+    ) async {
+      listenPlatform.permission = NotificationPermissionStatus.denied;
+      listenPlatform.statusGate = Completer<void>();
+      await mountTab(tester);
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Start'));
+      await swipeAway(tester);
+      listenPlatform.statusGate!.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        listenService.claimNotificationNotice(NotificationPermissionStatus.denied),
+        isTrue,
+        reason: 'unmount 뒤에는 claim하지 않는다',
+      );
+    });
+
+    testWidgets('AC-115 세션 없이 마운트·스와이프하면 서비스를 건드리지 않는다', (tester) async {
+      await mountTab(tester);
+      await swipeAway(tester);
+
+      expect(
+        listenPlatform.calls.where((c) => c.startsWith('start:') || c == 'stop'),
+        isEmpty,
+      );
+      expect(listenService.isHeld, isFalse);
+      expect(tester.takeException(), isNull);
     });
   });
 }

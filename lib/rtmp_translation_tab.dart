@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:mvp/language_option.dart';
 import 'package:mvp/diagnostics.dart';
+import 'package:mvp/listen_service.dart';
 import 'package:mvp/log.dart';
 import 'package:mvp/provider/input_state_provider.dart';
+import 'package:mvp/provider/listen_service_provider.dart';
 import 'package:mvp/provider/rest_client_provider.dart';
 import 'package:mvp/provider/result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
@@ -38,6 +40,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   late final WsClient wsClient;
   late final RestClient restClient;
   late final ScreenAwakeController screenAwake;
+  late final ListenServiceController listenService;
   late final ScreenFlowController screenFlowController;
   late final StateController<AsyncValue<StartSessionResponse?>>
   startSessionResultController;
@@ -55,16 +58,54 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     screenFlowController = ref.read(rtmpScreenFlowProvider.notifier);
     startSessionResultController = ref.read(startSessionResultProvider.notifier);
     screenAwake = ref.read(screenAwakeProvider);
+    listenService = ref.read(listenServiceProvider);
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     wsClient.setForeground(
-      isAppForeground(WidgetsBinding.instance.lifecycleState),
+      wsForegroundFor(
+        lifecycle: WidgetsBinding.instance.lifecycleState,
+        serviceRunning: listenService.isRunning,
+      ),
     );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    wsClient.setForeground(isAppForeground(state));
+    wsClient.setForeground(
+      wsForegroundFor(
+        lifecycle: state,
+        serviceRunning: listenService.isRunning,
+      ),
+    );
+  }
+
+  /// While the foreground service runs, the socket is kept alive (no park)
+  /// even with the screen off.
+  void _syncWsForeground() {
+    if (!mounted) {
+      return;
+    }
+    wsClient.setForeground(
+      wsForegroundFor(
+        lifecycle: WidgetsBinding.instance.lifecycleState,
+        serviceRunning: listenService.isRunning,
+      ),
+    );
+  }
+
+  /// Reads the notification status without blocking Start. Uses only the
+  /// controller cached in initState (never `ref`) because it outlives awaits.
+  Future<void> _noticeIfNotificationDenied() async {
+    final status = await listenService.notificationPermissionStatus();
+    if (!mounted) {
+      // Not claimed, so the next Start still gets its chance.
+      return;
+    }
+    if (listenService.claimNotificationNotice(status)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(kNotificationPermissionNotice)),
+      );
+    }
   }
 
   @override
@@ -72,6 +113,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     WidgetsBinding.instance.removeObserver(this);
     // Idempotent: a State that never held the screen awake releases nothing.
     screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
+    _syncWsForeground();
     // Swiping to the other tab disposes this State. `ref` is already unsafe
     // here (Riverpod throws once the widget is deactivated), so dispose talks
     // only to the notifiers cached in initState.
@@ -103,6 +146,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     _setStartingRtmp(true);
     try {
       ref.read(inputStateProvider.notifier).state = InputState.rtmp;
+      // Not awaited: an unmocked channel reply can land outside fake-async.
+      unawaited(_noticeIfNotificationDenied());
 
       await restClient.startSession(
         // The controller, not `ref`: this await can outlive the widget when
@@ -134,6 +179,11 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
 
       screenFlowController.start();
       screenAwake.hold(_awakeOwner);
+      unawaited(
+        listenService
+            .start(_awakeOwner, ListenServiceType.mediaPlayback)
+            .then((_) => _syncWsForeground()),
+      );
 
       await wsClient.connectWithRetry(
         sessionId: value.sessionId,
@@ -166,6 +216,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
           // Same dispose-safety as the callbacks above: this can fire minutes
           // after Stop.
           screenAwake.release(_awakeOwner);
+          listenService.stop(_awakeOwner);
+          _syncWsForeground();
           if (!mounted) {
             return;
           }
@@ -213,6 +265,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   Future<void> _handleRtmpStartFailure(Object error) async {
     logD('rtmp start failure: $error');
     screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
+    _syncWsForeground();
     if (!mounted) {
       return;
     }
@@ -260,6 +314,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   /// Three stamps, not four — this tab has no capture stage to release.
   Future<void> _shutdownSession(StartSessionResponse? session) async {
     screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
+    _syncWsForeground();
     // Synchronous, so no "연결 끊김" toast fires during teardown.
     wsClient.stopReconnecting();
     final elapsed = Stopwatch()..start();
