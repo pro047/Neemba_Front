@@ -14,11 +14,38 @@ import 'package:mvp/provider/input_state_provider.dart';
 import 'package:mvp/provider/mic_client_provider.dart';
 import 'package:mvp/provider/mic_result_provider.dart';
 import 'package:mvp/provider/node_ws_client_provider.dart';
+import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/provider/ws_client_provider.dart';
+import 'package:mvp/screen_awake.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
+
+enum MicResumeAction { none, showPendingNotice, endSession }
+
+/// What the MIC tab does when the app comes back to the foreground. There is
+/// no reconnect here: a dead link ends the session instead.
+MicResumeAction micResumeAction({
+  required bool hasSession,
+  required bool isStarting,
+  required bool downlinkConnected,
+  required bool uplinkConnected,
+  required bool hasPendingNotice,
+}) {
+  if (hasSession && !isStarting && (!downlinkConnected || !uplinkConnected)) {
+    return MicResumeAction.endSession;
+  }
+  return hasPendingNotice
+      ? MicResumeAction.showPendingNotice
+      : MicResumeAction.none;
+}
+
+/// Whether the MIC tab may show a reconnect-attempt or reconnected snackbar.
+/// Off-screen toasts are dropped, not deferred: nobody saw the moment they
+/// describe, and the resume path reports the current state instead.
+bool micLinkToastAllowed({required bool mounted, required bool foreground}) =>
+    mounted && foreground;
 
 class MicTranslationTab extends ConsumerStatefulWidget {
   final AudioCaptureService audioCapture;
@@ -34,7 +61,9 @@ class MicTranslationTab extends ConsumerStatefulWidget {
       _MicTranslationTabState();
 }
 
-class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
+class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
+    with WidgetsBindingObserver {
+  static const String _awakeOwner = 'mic';
   String sourceLangCode = 'ko-KR',
       targetLangCode = englishTargetLanguage.translationCode;
   late final AudioCaptureService audioCapture;
@@ -48,6 +77,11 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
   late final StateController<AsyncValue<StartSessionResponse?>>
   micResultController;
   late final ScreenFlowController screenFlowController;
+  late final ScreenAwakeController screenAwake;
+  bool _isForeground = true;
+  // Session-end notice held back while the app is not in the foreground; the
+  // cleanup itself is not deferred, only the snackbar.
+  String? _pendingEndNotice;
   List<String> texts = <String>[];
   bool _isStartingMic = false;
 
@@ -63,12 +97,59 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     micClient = ref.read(micClientProvider);
     micResultController = ref.read(micResultProvider.notifier);
     screenFlowController = ref.read(micScreenFlowProvider.notifier);
+    screenAwake = ref.read(screenAwakeProvider);
+    _isForeground = isAppForeground(WidgetsBinding.instance.lifecycleState);
     _initAudioCapture();
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Updated first so a snackbar raised below is not held back again.
+    _isForeground = isAppForeground(state);
+    if (!_isForeground || !mounted) {
+      return;
+    }
+    final session = micResultController.state.value;
+    final action = micResumeAction(
+      hasSession: session != null,
+      isStarting: _isStartingMic,
+      downlinkConnected: wsClient.isConnected,
+      uplinkConnected: nodeWs.stats.connected,
+      hasPendingNotice: _pendingEndNotice != null,
+    );
+    switch (action) {
+      case MicResumeAction.endSession:
+        diag('mic.resume.end', {
+          'down': wsClient.isConnected,
+          'up': nodeWs.stats.connected,
+        });
+        unawaited(
+          _handleMicStartFailure(
+            session,
+            error: 'link down on resume',
+            snackBarMessage: '세션이 종료되었습니다. 다시 시작해 주세요.',
+          ),
+        );
+      case MicResumeAction.showPendingNotice:
+        final notice = _pendingEndNotice;
+        _pendingEndNotice = null;
+        if (notice != null) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(notice)));
+        }
+      case MicResumeAction.none:
+        break;
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    // Idempotent: a State that never held the screen awake releases nothing.
+    screenAwake.release(_awakeOwner);
     // Swiping to the other tab disposes this State. `ref` is already unsafe
     // here (Riverpod throws once the widget is deactivated), so dispose talks
     // only to the notifiers cached in initState.
@@ -90,7 +171,9 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
   /// dispose included, so the reset runs one event-loop turn later. By then the
   /// container itself may be gone (whole-app teardown), hence the guard.
   void _resetSessionStateLater() {
-    Future(() {
+    // A microtask, not Future(): it still runs after dispose returns, but it
+    // leaves no pending Timer behind for a widget test that ends mid-session.
+    Future.microtask(() {
       try {
         screenFlowController.reset();
         micResultController.state = const AsyncValue.data(null);
@@ -129,6 +212,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     // Order matters: silence the retry loop synchronously, release local
     // hardware, and only then touch sockets and the server. Anything that can
     // block on the network must sit behind the microphone being released.
+    screenAwake.release(_awakeOwner);
     wsClient.stopReconnecting();
     // Stamped per stage, not just at the ends. When the session-ended snackbar
     // failed to appear on 2026-08-20 the two candidates were "too slow to see"
@@ -183,6 +267,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     Object? error,
     String? snackBarMessage,
   }) async {
+    screenAwake.release(_awakeOwner);
     if (!mounted) {
       // dispose() owns the teardown once we are unmounted.
       return;
@@ -197,6 +282,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     await _shutdownSession(session);
 
     if (!mounted || snackBarMessage == null) {
+      return;
+    }
+
+    if (!_isForeground) {
+      // The screen is off or covered, so nobody would see this snackbar.
+      _pendingEndNotice = snackBarMessage;
       return;
     }
 
@@ -383,6 +474,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
                             // the URL tab: connectWithRetry throwing must land
                             // in catch, not overwrite the failure state.
                             ref.read(micScreenFlowProvider.notifier).start();
+                            screenAwake.hold(_awakeOwner);
 
                             await wsClient.connectWithRetry(
                               sessionId: session.sessionId,
@@ -390,7 +482,10 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
                               onText: onText,
                               maxRetries: kWsMaxRetriesMic,
                               onReconnectAttempt: (attempt) {
-                                if (!mounted) {
+                                if (!micLinkToastAllowed(
+                                  mounted: mounted,
+                                  foreground: _isForeground,
+                                )) {
                                   return;
                                 }
                                 ScaffoldMessenger.of(context).showSnackBar(
@@ -402,7 +497,10 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
                                 );
                               },
                               onReconnected: () {
-                                if (!mounted) {
+                                if (!micLinkToastAllowed(
+                                  mounted: mounted,
+                                  foreground: _isForeground,
+                                )) {
                                   return;
                                 }
                                 ScaffoldMessenger.of(context).showSnackBar(

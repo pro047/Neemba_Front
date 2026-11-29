@@ -11,7 +11,9 @@ import 'package:mvp/provider/rest_client_provider.dart';
 import 'package:mvp/provider/result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/provider/ws_client_provider.dart';
+import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/rest_client.dart';
+import 'package:mvp/screen_awake.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/tts_service.dart';
 import 'package:mvp/type.dart';
@@ -26,13 +28,16 @@ class RtmpTranslationTab extends ConsumerStatefulWidget {
       _RtmpTranslationTabState();
 }
 
-class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
+class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
+    with WidgetsBindingObserver {
+  static const String _awakeOwner = 'rtmp';
   String sourceLangCode = 'ko-KR',
       targetLangCode = englishTargetLanguage.translationCode;
   late final TextToSpeechService textToSpeechService;
   // Cached in initState so teardown never needs `ref` after dispose.
   late final WsClient wsClient;
   late final RestClient restClient;
+  late final ScreenAwakeController screenAwake;
   late final ScreenFlowController screenFlowController;
   late final StateController<AsyncValue<StartSessionResponse?>>
   startSessionResultController;
@@ -49,11 +54,24 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
     restClient = ref.read(restClientProvider);
     screenFlowController = ref.read(rtmpScreenFlowProvider.notifier);
     startSessionResultController = ref.read(startSessionResultProvider.notifier);
+    screenAwake = ref.read(screenAwakeProvider);
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    wsClient.setForeground(
+      isAppForeground(WidgetsBinding.instance.lifecycleState),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    wsClient.setForeground(isAppForeground(state));
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    // Idempotent: a State that never held the screen awake releases nothing.
+    screenAwake.release(_awakeOwner);
     // Swiping to the other tab disposes this State. `ref` is already unsafe
     // here (Riverpod throws once the widget is deactivated), so dispose talks
     // only to the notifiers cached in initState.
@@ -115,6 +133,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
       }
 
       screenFlowController.start();
+      screenAwake.hold(_awakeOwner);
 
       await wsClient.connectWithRetry(
         sessionId: value.sessionId,
@@ -146,6 +165,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
         onPermanentFailure: (error) {
           // Same dispose-safety as the callbacks above: this can fire minutes
           // after Stop.
+          screenAwake.release(_awakeOwner);
           if (!mounted) {
             return;
           }
@@ -192,6 +212,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
   /// throw. Leaving the session alive on the server would strand it.
   Future<void> _handleRtmpStartFailure(Object error) async {
     logD('rtmp start failure: $error');
+    screenAwake.release(_awakeOwner);
     if (!mounted) {
       return;
     }
@@ -220,7 +241,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
   /// dispose included, so the reset runs one event-loop turn later. By then the
   /// container itself may be gone (whole-app teardown), hence the guard.
   void _resetSessionStateLater() {
-    Future(() {
+    // A microtask, not Future(): it still runs after dispose returns, but it
+    // leaves no pending Timer behind for a widget test that ends mid-session.
+    Future.microtask(() {
       try {
         screenFlowController.reset();
         startSessionResultController.state = const AsyncValue.data(null);
@@ -236,6 +259,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
   ///
   /// Three stamps, not four — this tab has no capture stage to release.
   Future<void> _shutdownSession(StartSessionResponse? session) async {
+    screenAwake.release(_awakeOwner);
     // Synchronous, so no "연결 끊김" toast fires during teardown.
     wsClient.stopReconnecting();
     final elapsed = Stopwatch()..start();
