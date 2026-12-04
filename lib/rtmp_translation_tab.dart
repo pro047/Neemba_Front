@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:mvp/language_option.dart';
+import 'package:mvp/link_status.dart';
 import 'package:mvp/diagnostics.dart';
 import 'package:mvp/listen_service.dart';
 import 'package:mvp/log.dart';
@@ -46,6 +47,13 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   startSessionResultController;
   List<String> texts = <String>[];
   bool _isStartingRtmp = false;
+  LinkStatus? _linkStatus;
+
+  // Callbacks outlive the State, so every one goes through the mounted guard.
+  void _applyLinkEvent(LinkEvent event) {
+    if (!mounted) return;
+    setState(() => _linkStatus = linkStatusAfter(_linkStatus, event));
+  }
 
   TargetLanguageOption get _targetLanguage =>
       targetLanguageOptionForCode(targetLangCode);
@@ -177,6 +185,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
         return;
       }
 
+      _applyLinkEvent(LinkEvent.sessionStarted);
       screenFlowController.start();
       screenAwake.hold(_awakeOwner);
       unawaited(
@@ -189,29 +198,10 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
         sessionId: value.sessionId,
         webSocketUrl: value.webSocketUrl,
         onText: onText,
-        maxRetries: kWsMaxRetriesRtmp,
-        onReconnectAttempt: (attempt) {
-          // Guard against firing after the widget is disposed (e.g. right
-          // after Stop), which would make ScaffoldMessenger.of(context) unsafe.
-          if (!mounted) {
-            return;
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                '연결 끊김. 재연결 시도 중... ($attempt/$kWsMaxRetriesRtmp)',
-              ),
-            ),
-          );
-        },
-        onReconnected: () {
-          if (!mounted) {
-            return;
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('연결이 복구되었습니다.')),
-          );
-        },
+        maxRetries: kWsRetryUnlimited,
+        onReconnectAttempt: (_) => _applyLinkEvent(LinkEvent.reconnectAttempt),
+        onReconnected: () => _applyLinkEvent(LinkEvent.reconnected),
+        onParked: () => _applyLinkEvent(LinkEvent.parked),
         onPermanentFailure: (error) {
           // Same dispose-safety as the callbacks above: this can fire minutes
           // after Stop.
@@ -232,7 +222,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
         return;
       }
       texts = [];
-      setState(() {});
+      setState(() {
+        _linkStatus = linkStatusAfter(_linkStatus, LinkEvent.firstConnected);
+      });
     } catch (error) {
       await _handleRtmpStartFailure(error);
     } finally {
@@ -468,6 +460,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
                 ),
               ],
             ),
+            LinkStatusLine(status: _linkStatus),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
