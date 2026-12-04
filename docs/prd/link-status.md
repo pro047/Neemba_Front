@@ -58,6 +58,20 @@
 - FR-5: 재연결 시도·복구 SnackBar 는 두 탭에서 제거하고, 세션 종료 실패 SnackBar 는 유지해야 한다.
 - FR-6: 기존 진단 이벤트(ws.disconnect·ws.reconnect.ok·ws.giveup·ws.park·ws.resume)는 유지해야 한다.
 
+## 설계 게이트에서 사람이 답한 결정 (2026-11-29, sap answer)
+- D:223 아니오 — '끊김' 상태를 유지한다. park 중(foreground service 없이 화면 꺼짐·inactive 에서 끊김)에 '끊김' 을 보인다.
+- D:224 아니오 — Start 직후 첫 연결이 끝나기 전에도 상태 줄을 보인다('재연결 중').
+- D:225 예 — 쓰이지 않게 된 `micLinkToastAllowed` 와 그 단위 테스트(AC-7)를 삭제한다.
+- D:296 예 — attempt 55 이상에서 `wsRetryBackoff` 가 음수·0·초과값을 내는 오버플로 수정(AC-228)을 범위에 넣는다.
+
+## 실물 확인 결과 (2026-12-04, 테스트 기기 SM-A716S, prod, debug 빌드 6b90834)
+- D:300 통과 — 화면 끔 → 비행기 모드 45초 → 복귀: 켠 직후 30초간 상태 줄 '재연결 중' 하나, 재시도·복구 토스트 0개, `ws.reconnect.ok attempts=7` 뒤 '연결됨'.
+- D:301 통과 — 비행기 모드 5분: `retry=14` 까지 이어지고 `ws.giveup` 0건, `ws.reconnect.ok attempts=16` 뒤 '연결됨'.
+- D:303 기록 — MIC Start: POST 2.7초 동안 줄 없음 → '재연결 중' 0.2~0.4초 → '연결됨'.
+- D:305 통과 — 두 탭 모두 언어 선택 아래 한 줄, 자막 영역 화면 안, 앱 overflow 로그 0건.
+- D:304 전제 미성립: (1) — `appops START_FOREGROUND ignore` 에서도 앱은 `fgs.start ok=true` 를 기록했다. dumpsys 에 `isForeground=true` 줄은 없었다(실제 foreground 가 아니었을 가능성, 미확인).
+- D:302(45분 장애)·D:306(배터리) 미측정 — 사용자 결정(2026-12-04).
+
 ## 범위 밖
 - 서버, iOS, 재시도 간격(backoff) 값 변경, MIC 업링크 재연결, start POST timeout(항목 8), foreground service·화면 유지 동작 변경.
 
