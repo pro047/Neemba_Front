@@ -116,21 +116,67 @@ void main() {
     });
   });
 
+  // link-status-dot: the AC-211 Korean labels and "null draws nothing" were
+  // replaced by the PRD table below (AC-301..AC-305).
   group('linkStatusLabel', () {
-    test('AC-211 문구는 사람 답으로 확정된 세 가지다', () {
-      expect(linkStatusLabel(LinkStatus.starting), '재연결 중');
-      expect(linkStatusLabel(LinkStatus.reconnecting), '재연결 중');
-      expect(linkStatusLabel(LinkStatus.connected), '연결됨');
-      expect(linkStatusLabel(LinkStatus.disconnected), '끊김');
+    test('AC-301 다섯 경우의 문구가 PRD 표와 같다 (null 은 세션 없음)', () {
+      expect(linkStatusLabel(null), 'Not connected');
+      expect(linkStatusLabel(LinkStatus.starting), 'Not connected');
+      expect(linkStatusLabel(LinkStatus.connected), 'Live');
+      expect(linkStatusLabel(LinkStatus.reconnecting), 'Reconnecting');
+      expect(linkStatusLabel(LinkStatus.disconnected), 'Connection error');
     });
 
-    test('AC-211 어떤 상태의 문구에도 숫자·"/" 가 없다 (횟수·n/12 미표시)', () {
-      final forbidden = RegExp(r'[0-9/]');
-      for (final status in LinkStatus.values) {
+    test('AC-301 경계: 세션 없음(null)과 첫 연결 중(starting)만 문구를 공유한다', () {
+      final labels = <LinkStatus?, String>{
+        for (final status in _allCurrents) status: linkStatusLabel(status),
+      };
+      expect(labels[null], labels[LinkStatus.starting]);
+      // connected, reconnecting, disconnected and "not connected" are distinct.
+      expect(
+        <String>{
+          labels[null]!,
+          labels[LinkStatus.connected]!,
+          labels[LinkStatus.reconnecting]!,
+          labels[LinkStatus.disconnected]!,
+        },
+        hasLength(4),
+      );
+    });
+
+    test('AC-305 모든 상태와 null 의 문구에 한글·숫자·"/" 가 없다', () {
+      final forbidden = RegExp(r'[가-힣0-9/]');
+      for (final status in _allCurrents) {
         final label = linkStatusLabel(status);
         expect(label, isNotEmpty, reason: '$status');
         expect(forbidden.hasMatch(label), isFalse, reason: '$status → "$label"');
       }
+    });
+  });
+
+  group('linkStatusDotColor', () {
+    test('AC-302 다섯 경우의 색이 grey·grey·green·amber·red 다', () {
+      const expected = <LinkStatus?, Color>{
+        null: Colors.grey,
+        LinkStatus.starting: Colors.grey,
+        LinkStatus.connected: Colors.green,
+        LinkStatus.reconnecting: Colors.amber,
+        LinkStatus.disconnected: Colors.red,
+      };
+      for (final entry in expected.entries) {
+        expect(
+          linkStatusDotColor(entry.key).toARGB32(),
+          entry.value.toARGB32(),
+          reason: '${entry.key}',
+        );
+      }
+    });
+
+    test('AC-302 경계: reconnecting 은 yellow 가 아니라 amber 다', () {
+      expect(
+        linkStatusDotColor(LinkStatus.reconnecting).toARGB32(),
+        isNot(Colors.yellow.toARGB32()),
+      );
     });
   });
 
@@ -141,43 +187,109 @@ void main() {
       );
     }
 
-    testWidgets('AC-211 null 이면 줄이 없다', (tester) async {
-      await pumpLine(tester, null);
+    BoxDecoration dotDecoration(WidgetTester tester) {
+      return tester
+              .widget<Container>(find.byKey(LinkStatusLine.dotKey))
+              .decoration
+          as BoxDecoration;
+    }
 
-      expect(find.byKey(LinkStatusLine.lineKey), findsNothing);
-      expect(
-        find.descendant(
-          of: find.byType(LinkStatusLine),
-          matching: find.byType(Text),
-        ),
-        findsNothing,
-      );
-    });
+    const expectedLabel = <LinkStatus?, String>{
+      null: 'Not connected',
+      LinkStatus.starting: 'Not connected',
+      LinkStatus.connected: 'Live',
+      LinkStatus.reconnecting: 'Reconnecting',
+      LinkStatus.disconnected: 'Connection error',
+    };
+    const expectedColor = <LinkStatus?, Color>{
+      null: Colors.grey,
+      LinkStatus.starting: Colors.grey,
+      LinkStatus.connected: Colors.green,
+      LinkStatus.reconnecting: Colors.amber,
+      LinkStatus.disconnected: Colors.red,
+    };
 
-    testWidgets('AC-211 각 상태의 문구를 lineKey 가 달린 한 줄로 그린다', (tester) async {
-      const expected = <LinkStatus, String>{
-        LinkStatus.starting: '재연결 중',
-        LinkStatus.reconnecting: '재연결 중',
-        LinkStatus.connected: '연결됨',
-        LinkStatus.disconnected: '끊김',
-      };
-      for (final entry in expected.entries) {
-        await pumpLine(tester, entry.key);
-        expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget, reason: '${entry.key}');
-        expect(_lineText(tester), entry.value, reason: '${entry.key}');
+    testWidgets('AC-303 다섯 경우 모두 원형 동그라미 + 문구 한 줄 (null 포함)', (tester) async {
+      for (final status in _allCurrents) {
+        await pumpLine(tester, status);
+        final reason = 'status=$status';
+
+        expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget, reason: reason);
+        expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget, reason: reason);
+        expect(_lineText(tester), expectedLabel[status], reason: reason);
+
+        final decoration = dotDecoration(tester);
+        expect(
+          decoration.color?.toARGB32(),
+          expectedColor[status]!.toARGB32(),
+          reason: reason,
+        );
+        expect(decoration.shape, BoxShape.circle, reason: reason);
+
+        final dot = tester.getRect(find.byKey(LinkStatusLine.dotKey));
+        final text = tester.getRect(find.byKey(LinkStatusLine.lineKey));
+        expect(dot.width, greaterThan(0), reason: reason);
+        expect(dot.height, greaterThan(0), reason: reason);
+        expect(dot.right, lessThanOrEqualTo(text.left), reason: '$reason: 동그라미가 왼쪽');
+        expect(dot.center.dy, greaterThanOrEqualTo(text.top), reason: '$reason: 같은 줄');
+        expect(dot.center.dy, lessThanOrEqualTo(text.bottom), reason: '$reason: 같은 줄');
+
+        // The label is the only text the line draws.
+        expect(
+          find.descendant(
+            of: find.byType(LinkStatusLine),
+            matching: find.byType(Text),
+          ),
+          findsOneWidget,
+          reason: reason,
+        );
       }
     });
 
-    testWidgets('AC-211 경계: 상태가 바뀌면 같은 줄이 새 문구로 바뀐다', (tester) async {
+    testWidgets('AC-303 경계: 좁은 폭에서도 넘침 없이 한 줄로 그린다', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 60,
+                child: LinkStatusLine(status: LinkStatus.disconnected),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget);
+      final text = tester.widget<Text>(find.byKey(LinkStatusLine.lineKey));
+      expect(text.maxLines, 1);
+      expect(text.overflow, TextOverflow.ellipsis);
+    });
+
+    testWidgets('AC-304 같은 위젯을 reconnecting → connected → null 로 다시 그리면 문구·색이 함께 바뀐다', (
+      tester,
+    ) async {
       await pumpLine(tester, LinkStatus.reconnecting);
-      expect(_lineText(tester), '재연결 중');
+      expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget);
+      expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget);
+      expect(_lineText(tester), 'Reconnecting');
+      expect(dotDecoration(tester).color?.toARGB32(), Colors.amber.toARGB32());
 
       await pumpLine(tester, LinkStatus.connected);
-      expect(_lineText(tester), '연결됨');
-      expect(find.text('재연결 중'), findsNothing);
+      expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget);
+      expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget);
+      expect(_lineText(tester), 'Live');
+      expect(dotDecoration(tester).color?.toARGB32(), Colors.green.toARGB32());
+      expect(find.text('Reconnecting'), findsNothing);
 
       await pumpLine(tester, null);
-      expect(_lineText(tester), isNull);
+      expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget);
+      expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget);
+      expect(_lineText(tester), 'Not connected');
+      expect(dotDecoration(tester).color?.toARGB32(), Colors.grey.toARGB32());
+      expect(find.text('Live'), findsNothing);
     });
   });
 }

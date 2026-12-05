@@ -372,13 +372,23 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            SizedBox(
-              width: double.infinity,
-              child: Text(
-                'URL',
-                textAlign: TextAlign.left,
-                style: TextStyle(fontSize: 18),
-              ),
+            // Title on the left, link status pinned to the top-right corner.
+            Row(
+              children: [
+                Text(
+                  'URL',
+                  textAlign: TextAlign.left,
+                  style: TextStyle(fontSize: 18),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    // Not _linkStatus: it keeps the last session's value after Stop.
+                    child: const LinkStatusLine(status: null),
+                  ),
+                ),
+              ],
             ),
             Row(
               children: [
@@ -444,6 +454,10 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
+            Align(
+              alignment: Alignment.centerRight,
+              child: LinkStatusLine(status: _linkStatus),
+            ),
             Row(
               children: [
                 Expanded(
@@ -460,7 +474,6 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
                 ),
               ],
             ),
-            LinkStatusLine(status: _linkStatus),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,

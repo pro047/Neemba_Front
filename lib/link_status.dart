@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
-/// What the status line shows. A null LinkStatus? = no line.
-/// starting: Start pressed, first connect not finished yet. Same label as
-/// reconnecting, kept apart so firstConnected can tell it from a real reconnect.
+/// What the status line shows. A null LinkStatus? = no session.
+/// starting: Start pressed, first connect not finished yet. Looks like no
+/// session, kept apart so firstConnected can tell it from a real reconnect.
 enum LinkStatus { starting, connected, reconnecting, disconnected }
 
 enum LinkEvent {
@@ -33,40 +33,69 @@ LinkStatus? linkStatusAfter(LinkStatus? current, LinkEvent event) {
   }
 }
 
-/// No attempt count, no elapsed time.
-String linkStatusLabel(LinkStatus status) {
+/// No attempt count, no elapsed time. null = no session.
+String linkStatusLabel(LinkStatus? status) {
   switch (status) {
+    case null:
     case LinkStatus.starting:
-    case LinkStatus.reconnecting:
-      return '재연결 중';
+      return 'Not connected';
     case LinkStatus.connected:
-      return '연결됨';
+      return 'Live';
+    case LinkStatus.reconnecting:
+      return 'Reconnecting';
     case LinkStatus.disconnected:
-      return '끊김';
+      return 'Connection error';
   }
 }
 
-/// One line under the language row. null -> nothing drawn.
+Color linkStatusDotColor(LinkStatus? status) {
+  switch (status) {
+    case null:
+    case LinkStatus.starting:
+      return Colors.grey;
+    case LinkStatus.connected:
+      return Colors.green;
+    case LinkStatus.reconnecting:
+      return Colors.amber;
+    case LinkStatus.disconnected:
+      return Colors.red;
+  }
+}
+
+/// One line under the language row: colored dot, then the label.
 class LinkStatusLine extends StatelessWidget {
   const LinkStatusLine({super.key, required this.status});
 
   final LinkStatus? status;
 
   static const Key lineKey = Key('link-status-line');
+  static const Key dotKey = Key('link-status-dot');
 
   @override
   Widget build(BuildContext context) {
-    final current = status;
-    if (current == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Text(
-        linkStatusLabel(current),
-        key: lineKey,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          key: dotKey,
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(
+            color: linkStatusDotColor(status),
+            shape: BoxShape.circle,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            linkStatusLabel(status),
+            key: lineKey,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall,
+          ),
+        ),
+      ],
     );
   }
 }
