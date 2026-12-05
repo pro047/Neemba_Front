@@ -372,13 +372,23 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            SizedBox(
-              width: double.infinity,
-              child: Text(
-                'MIC',
-                textAlign: TextAlign.left,
-                style: TextStyle(fontSize: 18),
-              ),
+            // Title on the left, link status pinned to the top-right corner.
+            Row(
+              children: [
+                Text(
+                  'MIC',
+                  textAlign: TextAlign.left,
+                  style: TextStyle(fontSize: 18),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    // Not _linkStatus: it keeps the last session's value after Stop.
+                    child: const LinkStatusLine(status: null),
+                  ),
+                ),
+              ],
             ),
             Row(
               children: [
@@ -421,8 +431,6 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                 ),
               ],
             ),
-            // Not _linkStatus: it keeps the last session's value after Stop.
-            const LinkStatusLine(status: null),
 
             const SizedBox(height: 12),
 
@@ -600,6 +608,10 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
+            Align(
+              alignment: Alignment.centerRight,
+              child: LinkStatusLine(status: _linkStatus),
+            ),
             Row(
               children: [
                 Expanded(
@@ -616,7 +628,6 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                 ),
               ],
             ),
-            LinkStatusLine(status: _linkStatus),
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,
