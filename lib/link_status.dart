@@ -73,32 +73,29 @@ class LinkStatusLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            key: dotKey,
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(
-              color: linkStatusDotColor(status),
-              shape: BoxShape.circle,
-            ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          key: dotKey,
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(
+            color: linkStatusDotColor(status),
+            shape: BoxShape.circle,
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              linkStatusLabel(status),
-              key: lineKey,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            linkStatusLabel(status),
+            key: lineKey,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
