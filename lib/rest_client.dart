@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,11 +7,23 @@ import 'package:mvp/api_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:mvp/diagnostics.dart';
 import 'package:mvp/log.dart';
+import 'package:mvp/start_request.dart';
 import 'package:mvp/type.dart';
 
 class RestClient {
   final ApiConfig config;
-  RestClient(this.config);
+  // Null in production: each POST then goes through the top-level `http.post`.
+  final http.Client? _httpClient;
+  RestClient(this.config, {http.Client? httpClient}) : _httpClient = httpClient;
+
+  Future<http.Response> _postJson(Uri url, Map<String, String> payload) {
+    final post = _httpClient?.post ?? http.post;
+    return post(
+      url,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(payload),
+    );
+  }
 
   Future<String> ping() async {
     try {
@@ -45,21 +58,14 @@ class RestClient {
         'Start button -> POST $url payload={"sourceLang":"$sourceLang","targetLang":"$targetLang"}',
       );
       final elapsed = Stopwatch()..start();
-      final result = await AsyncValue.guard(() async {
-        final response = await http.post(
-          url,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'sourceLang': sourceLang,
-            'targetLang': targetLang,
-          }),
-        );
-        logD(
-          'start session : status=${response.statusCode} contentType=${response.headers['content-type']}',
-        );
-        final data = jsonDecode(response.body);
-        return StartSessionResponse.fromJson(data);
-      });
+      final result = await AsyncValue.guard(
+        () => awaitWithLateCleanup(
+          _postStart(url, sourceLang: sourceLang, targetLang: targetLang),
+          // Never written to the controller: the caller has already reported
+          // the failure, so this client is the only owner left to stop it.
+          onLateValue: (session) => _stopLateSession(session, elapsed),
+        ),
+      );
       logD('result $result');
       // Same reason as MicClient.startMic: guard absorbs the failure, so this
       // is the only point at which it can be recorded.
@@ -78,6 +84,37 @@ class RestClient {
     }
   }
 
+  /// POST and parse as one future, so an unparsable late reply counts as a
+  /// failure and nothing is stopped.
+  Future<StartSessionResponse> _postStart(
+    Uri url, {
+    required String sourceLang,
+    required String targetLang,
+  }) async {
+    final response = await _postJson(url, {
+      'sourceLang': sourceLang,
+      'targetLang': targetLang,
+    });
+    logD(
+      'start session : status=${response.statusCode} contentType=${response.headers['content-type']}',
+    );
+    final data = jsonDecode(response.body);
+    return StartSessionResponse.fromJson(data);
+  }
+
+  /// Stops a session that the server created after the start timed out.
+  void _stopLateSession(StartSessionResponse session, Stopwatch sinceStart) {
+    diag('rtmp.start.late.stop', {
+      'sid': maskId(session.sessionId),
+      'ms': sinceStart.elapsedMilliseconds,
+    });
+    unawaited(
+      stopSession(session.sessionId).catchError((Object error) {
+        logD('late rtmp session stop failed: $error');
+      }),
+    );
+  }
+
   /// No `ref` parameter: this runs after the caller's widget is disposed, and
   /// a Ref is unusable at that point — taking one invites a caller to reach
   /// through it and crash.
@@ -86,12 +123,7 @@ class RestClient {
     final elapsed = Stopwatch()..start();
     diag('rtmp.stop.req', {'sid': maskId(sessionId)});
     try {
-      await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'sessionId': sessionId}),
-          )
+      await _postJson(url, {'sessionId': sessionId})
           // A hung stop would otherwise strand the dead session in state and
           // get re-issued on the next teardown.
           .timeout(const Duration(seconds: 10));
