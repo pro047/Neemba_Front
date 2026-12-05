@@ -1190,7 +1190,7 @@ void main() {
       _expectLine(tester, 'Not connected', Colors.grey);
     });
 
-    testWidgets('AC-225 Stop 후 회색 Not connected, 세션 중 줄은 Target Language 아래·Stop 위', (
+    testWidgets('AC-225 Stop 후 회색 Not connected, 세션 중 줄은 Target Language 위·오른쪽 끝', (
       tester,
     ) async {
       await mountTab(tester);
@@ -1199,8 +1199,8 @@ void main() {
       final line = tester.getRect(find.byKey(LinkStatusLine.lineKey));
       final target = tester.getRect(find.text('Target Language'));
       final stop = tester.getRect(find.widgetWithText(ElevatedButton, 'Stop'));
-      expect(line.top, greaterThanOrEqualTo(target.bottom));
-      expect(line.bottom, lessThanOrEqualTo(stop.top));
+      expect(line.bottom, lessThanOrEqualTo(target.top));
+      expect(line.right, closeTo(stop.right, 1));
       expect(tester.takeException(), isNull);
 
       await tapStop(tester);
@@ -1260,7 +1260,7 @@ void main() {
       _expectLine(tester, 'Reconnecting', Colors.amber);
     });
 
-    testWidgets('AC-309 Start 전 회색 Not connected 한 줄이 Target Language 아래·Start 위에 있다', (
+    testWidgets('AC-309 Start 전 회색 Not connected 한 줄이 Target Language 위·오른쪽 끝에 있다', (
       tester,
     ) async {
       final container = await mountTab(tester);
@@ -1274,10 +1274,10 @@ void main() {
       final dot = tester.getRect(find.byKey(LinkStatusLine.dotKey));
       final target = tester.getRect(find.text('Target Language'));
       final start = tester.getRect(find.widgetWithText(ElevatedButton, 'Start'));
-      expect(line.top, greaterThanOrEqualTo(target.bottom));
-      expect(line.bottom, lessThanOrEqualTo(start.top));
-      expect(dot.top, greaterThanOrEqualTo(target.bottom));
-      expect(dot.bottom, lessThanOrEqualTo(start.top));
+      expect(line.bottom, lessThanOrEqualTo(target.top));
+      expect(dot.bottom, lessThanOrEqualTo(target.top));
+      expect(line.right, closeTo(start.right, 1));
+      expect(dot.right, lessThanOrEqualTo(line.left));
       expect(tester.takeException(), isNull);
     });
 
