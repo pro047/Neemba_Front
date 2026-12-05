@@ -152,7 +152,9 @@ class _LinkStatusLineState extends State<LinkStatusLine>
             key: LinkStatusLine.lineKey,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelSmall,
+            style: Theme.of(
+              context,
+            ).textTheme.labelSmall?.copyWith(fontSize: 10),
           ),
         ),
       ],
