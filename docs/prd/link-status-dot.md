@@ -56,6 +56,12 @@
 - 빨강 'Connection error' 실기기 표시는 미확인 — park 를 만들 방법이 없다(link-status D:304 전제 미성립). 위젯 테스트로만 고정.
 - Start 전과 세션 중의 상태 표시 높이는 약 13px 다르다(스크린샷 y≈419 대 y≈406).
 
+## 이후 변경 (2026-12-05, 사용자 결정 — 위 표·스토리의 문구보다 이 절이 우선)
+- 문구 전부 대문자: `NOT CONNECTED` / `LIVE` / `RECONNECTING` / `CONNECTION ERROR` (affac22, 테스트 기대값 89곳 dc1ed4c — 사용자 승인).
+- `LIVE` 동안만 동그라미가 깜빡인다: 투명도 1.0↔0.2, 반주기 0.8초, easeInOut. 다른 상태는 정지. OS '애니메이션 제거' 설정이면 정지 (64a404c). 테스트는 `test/flutter_test_config.dart` 가 깜빡임을 기본으로 끈다 — 켜 두면 기존 탭 테스트 86건이 실패(77건 pumpAndSettle timed out, 실측).
+- 상태 문구 글자 크기: labelSmall 의 fontSize 11 → 10 (bf1065b).
+- 실물 확인 [실측 2026-12-05, 테스트 기기·prod debug]: 대문자 문구·LIVE 깜빡임·글자 크기 10 사용자 확인.
+
 ## 범위 밖
 - 상태 전이 규칙·재시도 정책·토스트·서버·iOS 변경, 다른 화면 문구의 영어화, 다크/라이트 테마 전환.
 
