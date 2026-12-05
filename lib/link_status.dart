@@ -38,13 +38,13 @@ String linkStatusLabel(LinkStatus? status) {
   switch (status) {
     case null:
     case LinkStatus.starting:
-      return 'Not connected';
+      return 'NOT CONNECTED';
     case LinkStatus.connected:
-      return 'Live';
+      return 'LIVE';
     case LinkStatus.reconnecting:
-      return 'Reconnecting';
+      return 'RECONNECTING';
     case LinkStatus.disconnected:
-      return 'Connection error';
+      return 'CONNECTION ERROR';
   }
 }
 
