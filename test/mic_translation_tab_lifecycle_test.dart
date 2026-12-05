@@ -661,11 +661,11 @@ void main() {
       wsClient.onReconnectAttempt!(1);
       await tester.pump();
       expect(find.textContaining(_retryPrefix), findsNothing);
-      _expectLine(tester, 'Reconnecting', Colors.amber);
+      _expectLine(tester, 'RECONNECTING', Colors.amber);
 
       wsClient.onReconnected!();
       await tester.pump();
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
       await expectNeverShown(tester, [_retryPrefix, _recovered]);
       expect(find.byType(SnackBar), findsNothing);
     });
@@ -686,7 +686,7 @@ void main() {
       await tester.pump();
 
       expect(find.byType(SnackBar), findsNothing);
-      _expectLine(tester, 'Reconnecting', Colors.amber);
+      _expectLine(tester, 'RECONNECTING', Colors.amber);
       await expectNeverShown(tester, [_retryPrefix]);
     });
 
@@ -731,7 +731,7 @@ void main() {
         // link-status: no toast at all now, before or after resume — the
         // status line carries the state instead.
         expect(find.byType(SnackBar), findsNothing);
-        _expectLine(tester, 'Reconnecting', Colors.amber);
+        _expectLine(tester, 'RECONNECTING', Colors.amber);
         await expectNeverShown(tester, [_retryPrefix]);
       });
 
@@ -1075,15 +1075,15 @@ void main() {
       tester,
     ) async {
       await mountTab(tester);
-      _expectLine(tester, 'Not connected', Colors.grey, reason: 'Start 전');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: 'Start 전');
 
       wsClient.connectGate = Completer<void>();
       await tapStart(tester);
-      _expectLine(tester, 'Not connected', Colors.grey, reason: '첫 연결 완료 전');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: '첫 연결 완료 전');
 
       wsClient.connectGate!.complete();
       await tester.pumpAndSettle();
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
 
       expect(wsClient.maxRetriesSeen, [kWsMaxRetriesMic]);
       expect(wsClient.maxRetriesSeen, [6]);
@@ -1094,16 +1094,16 @@ void main() {
     ) async {
       await mountTab(tester);
       await tapStart(tester);
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
 
       wsClient.onReconnectAttempt!(1);
       await tester.pump();
-      _expectLine(tester, 'Reconnecting', Colors.amber);
+      _expectLine(tester, 'RECONNECTING', Colors.amber);
       expect(find.byType(SnackBar), findsNothing);
 
       wsClient.onReconnected!();
       await tester.pump();
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
 
       for (var second = 0; second < 30; second++) {
         expect(find.byType(SnackBar), findsNothing, reason: 'snackbar at ${second}s');
@@ -1128,7 +1128,7 @@ void main() {
       await _setLifecycle(AppLifecycleState.resumed);
       await tester.pump();
 
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
       expect(find.byType(SnackBar), findsNothing);
       await expectNeverShown(tester, [_retryPrefix, _recovered]);
       expect(find.byType(SnackBar), findsNothing);
@@ -1139,7 +1139,7 @@ void main() {
     ) async {
       final container = await mountTab(tester);
       await tapStart(tester);
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
 
       wsClient.onPermanentFailure!('x');
       await tester.pumpAndSettle();
@@ -1153,7 +1153,7 @@ void main() {
       );
       // The session was Live when it failed; the waiting screen must not
       // inherit that.
-      _expectLine(tester, 'Not connected', Colors.grey);
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey);
     });
 
     testWidgets('AC-311 시작 실패(throwOnConnect) 뒤 대기 화면에 회색 Not connected', (
@@ -1168,7 +1168,7 @@ void main() {
         ScreenState.waiting,
       );
       expect(find.text('마이크 시작에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
-      _expectLine(tester, 'Not connected', Colors.grey);
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey);
     });
 
     testWidgets('AC-311 경계: park(Connection error) 뒤 영구 실패해도 대기 화면은 회색 Not connected', (
@@ -1178,7 +1178,7 @@ void main() {
       await tapStart(tester);
       wsClient.onParked!();
       await tester.pump();
-      _expectLine(tester, 'Connection error', Colors.red);
+      _expectLine(tester, 'CONNECTION ERROR', Colors.red);
 
       wsClient.onPermanentFailure!('x');
       await tester.pumpAndSettle();
@@ -1187,7 +1187,7 @@ void main() {
         container.read(micScreenFlowProvider).value?.status,
         ScreenState.waiting,
       );
-      _expectLine(tester, 'Not connected', Colors.grey);
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey);
     });
 
     testWidgets('AC-225 Stop 후 회색 Not connected, 세션 중 줄은 Target Language 위·오른쪽 끝', (
@@ -1204,7 +1204,7 @@ void main() {
       expect(tester.takeException(), isNull);
 
       await tapStop(tester);
-      _expectLine(tester, 'Not connected', Colors.grey, reason: 'Stop 뒤');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: 'Stop 뒤');
     });
 
     testWidgets('AC-225 경계: Stop 뒤 다시 Start 하면 이전 Live 가 남지 않는다', (
@@ -1218,14 +1218,14 @@ void main() {
       await tapStart(tester);
       _expectLine(
         tester,
-        'Not connected',
+        'NOT CONNECTED',
         Colors.grey,
         reason: '두 번째 세션의 첫 연결 완료 전',
       );
 
       wsClient.connectGate!.complete();
       await tester.pumpAndSettle();
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
     });
 
     testWidgets('AC-226 onParked → Connection error, 이어서 재시도 → Reconnecting', (
@@ -1237,11 +1237,11 @@ void main() {
 
       wsClient.onParked!();
       await tester.pump();
-      _expectLine(tester, 'Connection error', Colors.red);
+      _expectLine(tester, 'CONNECTION ERROR', Colors.red);
 
       wsClient.onReconnectAttempt!(1);
       await tester.pump();
-      _expectLine(tester, 'Reconnecting', Colors.amber);
+      _expectLine(tester, 'RECONNECTING', Colors.amber);
       expect(find.byType(SnackBar), findsNothing);
     });
 
@@ -1257,7 +1257,7 @@ void main() {
       wsClient.connectGate!.complete();
       await tester.pumpAndSettle();
 
-      _expectLine(tester, 'Reconnecting', Colors.amber);
+      _expectLine(tester, 'RECONNECTING', Colors.amber);
     });
 
     testWidgets('AC-309 Start 전 회색 Not connected 한 줄이 Target Language 위·오른쪽 끝에 있다', (
@@ -1268,7 +1268,7 @@ void main() {
         container.read(micScreenFlowProvider).value?.status,
         ScreenState.waiting,
       );
-      _expectLine(tester, 'Not connected', Colors.grey);
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey);
 
       final line = tester.getRect(find.byKey(LinkStatusLine.lineKey));
       final dot = tester.getRect(find.byKey(LinkStatusLine.dotKey));
@@ -1294,37 +1294,37 @@ void main() {
         container.read(micScreenFlowProvider).value?.status,
         ScreenState.waiting,
       );
-      _expectLine(tester, 'Not connected', Colors.grey, reason: 'POST 대기 중');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: 'POST 대기 중');
 
       micClient.startGate!.complete();
       await tester.pumpAndSettle();
-      _expectLine(tester, 'Live', Colors.green, reason: '시작 완료');
+      _expectLine(tester, 'LIVE', Colors.green, reason: '시작 완료');
     });
 
     testWidgets('AC-310 세션 흐름 Not connected → Live → Reconnecting → Connection error → Stop 후 Not connected', (
       tester,
     ) async {
       await mountTab(tester);
-      _expectLine(tester, 'Not connected', Colors.grey, reason: 'Start 전');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: 'Start 전');
 
       wsClient.connectGate = Completer<void>();
       await tapStart(tester);
-      _expectLine(tester, 'Not connected', Colors.grey, reason: '첫 연결 중');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: '첫 연결 중');
 
       wsClient.connectGate!.complete();
       await tester.pumpAndSettle();
-      _expectLine(tester, 'Live', Colors.green, reason: '첫 연결 완료');
+      _expectLine(tester, 'LIVE', Colors.green, reason: '첫 연결 완료');
 
       wsClient.onReconnectAttempt!(1);
       await tester.pump();
-      _expectLine(tester, 'Reconnecting', Colors.amber, reason: '재시도');
+      _expectLine(tester, 'RECONNECTING', Colors.amber, reason: '재시도');
 
       wsClient.onParked!();
       await tester.pump();
-      _expectLine(tester, 'Connection error', Colors.red, reason: 'park');
+      _expectLine(tester, 'CONNECTION ERROR', Colors.red, reason: 'park');
 
       await tapStop(tester);
-      _expectLine(tester, 'Not connected', Colors.grey, reason: 'Stop 뒤');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: 'Stop 뒤');
       expect(find.widgetWithText(ElevatedButton, 'Start'), findsOneWidget);
     });
 
@@ -1333,17 +1333,17 @@ void main() {
     ) async {
       await mountTab(tester);
       await tapStart(tester);
-      _expectLine(tester, 'Live', Colors.green);
+      _expectLine(tester, 'LIVE', Colors.green);
 
       await tapStop(tester);
-      _expectLine(tester, 'Not connected', Colors.grey);
-      expect(find.text('Live'), findsNothing);
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey);
+      expect(find.text('LIVE'), findsNothing);
 
       // A late callback from the stopped session must not repaint the waiting
       // screen either.
       wsClient.onReconnected!();
       await tester.pump();
-      _expectLine(tester, 'Not connected', Colors.grey, reason: 'Stop 뒤 늦은 콜백');
+      _expectLine(tester, 'NOT CONNECTED', Colors.grey, reason: 'Stop 뒤 늦은 콜백');
     });
 
     testWidgets('AC-226 경계: 탭을 떠난 뒤 onParked 가 와도 예외가 없다', (tester) async {

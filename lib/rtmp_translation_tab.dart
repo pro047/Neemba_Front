@@ -17,6 +17,7 @@ import 'package:mvp/provider/ws_client_provider.dart';
 import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/rest_client.dart';
 import 'package:mvp/screen_awake.dart';
+import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/tts_service.dart';
 import 'package:mvp/type.dart';
@@ -180,7 +181,11 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
       final value = startSessionResultController.state.value;
       if (value == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('create session failed')),
+          SnackBar(
+            content: Text(
+              startFailureMessage(startSessionResultController.state.error),
+            ),
+          ),
         );
         return;
       }

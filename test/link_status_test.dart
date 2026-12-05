@@ -120,11 +120,11 @@ void main() {
   // replaced by the PRD table below (AC-301..AC-305).
   group('linkStatusLabel', () {
     test('AC-301 다섯 경우의 문구가 PRD 표와 같다 (null 은 세션 없음)', () {
-      expect(linkStatusLabel(null), 'Not connected');
-      expect(linkStatusLabel(LinkStatus.starting), 'Not connected');
-      expect(linkStatusLabel(LinkStatus.connected), 'Live');
-      expect(linkStatusLabel(LinkStatus.reconnecting), 'Reconnecting');
-      expect(linkStatusLabel(LinkStatus.disconnected), 'Connection error');
+      expect(linkStatusLabel(null), 'NOT CONNECTED');
+      expect(linkStatusLabel(LinkStatus.starting), 'NOT CONNECTED');
+      expect(linkStatusLabel(LinkStatus.connected), 'LIVE');
+      expect(linkStatusLabel(LinkStatus.reconnecting), 'RECONNECTING');
+      expect(linkStatusLabel(LinkStatus.disconnected), 'CONNECTION ERROR');
     });
 
     test('AC-301 경계: 세션 없음(null)과 첫 연결 중(starting)만 문구를 공유한다', () {
@@ -195,11 +195,11 @@ void main() {
     }
 
     const expectedLabel = <LinkStatus?, String>{
-      null: 'Not connected',
-      LinkStatus.starting: 'Not connected',
-      LinkStatus.connected: 'Live',
-      LinkStatus.reconnecting: 'Reconnecting',
-      LinkStatus.disconnected: 'Connection error',
+      null: 'NOT CONNECTED',
+      LinkStatus.starting: 'NOT CONNECTED',
+      LinkStatus.connected: 'LIVE',
+      LinkStatus.reconnecting: 'RECONNECTING',
+      LinkStatus.disconnected: 'CONNECTION ERROR',
     };
     const expectedColor = <LinkStatus?, Color>{
       null: Colors.grey,
@@ -274,22 +274,22 @@ void main() {
       await pumpLine(tester, LinkStatus.reconnecting);
       expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget);
       expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget);
-      expect(_lineText(tester), 'Reconnecting');
+      expect(_lineText(tester), 'RECONNECTING');
       expect(dotDecoration(tester).color?.toARGB32(), Colors.amber.toARGB32());
 
       await pumpLine(tester, LinkStatus.connected);
       expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget);
       expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget);
-      expect(_lineText(tester), 'Live');
+      expect(_lineText(tester), 'LIVE');
       expect(dotDecoration(tester).color?.toARGB32(), Colors.green.toARGB32());
-      expect(find.text('Reconnecting'), findsNothing);
+      expect(find.text('RECONNECTING'), findsNothing);
 
       await pumpLine(tester, null);
       expect(find.byKey(LinkStatusLine.lineKey), findsOneWidget);
       expect(find.byKey(LinkStatusLine.dotKey), findsOneWidget);
-      expect(_lineText(tester), 'Not connected');
+      expect(_lineText(tester), 'NOT CONNECTED');
       expect(dotDecoration(tester).color?.toARGB32(), Colors.grey.toARGB32());
-      expect(find.text('Live'), findsNothing);
+      expect(find.text('LIVE'), findsNothing);
     });
   });
 }

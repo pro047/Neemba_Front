@@ -32,3 +32,10 @@
   - 두 탭: 타임아웃 뒤 POST 가 세션을 담아 늦게 성공하면 그 세션 id 로 stop 요청이 정확히 1번 나간다. 늦은 응답이 실패면 stop 은 나가지 않는다.
   - URL 탭 정상 응답(10초 이내)은 지금과 동작이 같다.
 - 실기기(파이프라인 밖, 런처 세션 — 테스트 기기 SM-A716S): 캡티브 포털 또는 응답 없는 HOST 로 URL 탭 Start → 약 10초에 전용 문구 표시, diag `rtmp.start.fail` 의 ms 가 약 10000.
+
+## 실물 확인 결과 (2026-12-05, 테스트 기기 SM-A716S, pipeline/start-timeout e9e1182)
+- 1·2 시간 초과 [실측]: 응답 없는 서버(맥 8080 accept 후 무응답, adb reverse, ENV=dev debug) — `rtmp.start.fail ms=10030`·`ms=10005`, `mic.start.fail ms=10006`, 모두 `err=TimeoutException … start request timed out`. 두 탭 모두 `Server is not responding. Please try again.` 표시(사용자 확인).
+- 3 일반 실패 [실측]: 같은 빌드에서 서버를 내림(연결 거부) — `rtmp.start.fail ms=38 err=ClientException`, `mic.start.fail ms=29 err=ClientException`. 시간 초과로 분류되지 않음.
+- 5 정상 경로 [실측]: ENV=prod debug — `rtmp.start.ok ms=2840` 후 35초 유지·`rtmp.stop.ok`, `mic.start.ok ms=2669` 후 29초 유지·`mic.stop.ok`. `*.start.late.stop` 0건, Stop 전 정리 이벤트 0건.
+- 4 늦은 stop 의 서버 측 세션 삭제: 미확인 (사용자 결정 2026-12-05 — 재현 수단 없음).
+- 발견(범위 밖): URL 탭은 Start 대기 중 로딩 표시가 없다(버튼 비활성화만) — HANDOFF.json follow_ups 로 이동.

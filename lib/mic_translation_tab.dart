@@ -21,6 +21,7 @@ import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/provider/ws_client_provider.dart';
 import 'package:mvp/screen_awake.dart';
+import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
@@ -470,8 +471,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                             session = micResultController.state.value;
                             if (session == null) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('create session failed'),
+                                SnackBar(
+                                  content: Text(
+                                    startFailureMessage(
+                                      micResultController.state.error,
+                                    ),
+                                  ),
                                 ),
                               );
                               return;
