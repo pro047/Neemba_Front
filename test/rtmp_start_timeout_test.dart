@@ -358,7 +358,15 @@ void main() {
 
       await tester.pump(const Duration(milliseconds: 9900));
       expect(find.text(_timeoutText), findsNothing);
-      expect(startOnPressed(tester), isNull);
+      // While waiting, the button reads 'Starting...' and cannot be pressed.
+      expect(
+        tester
+            .widget<ElevatedButton>(
+              find.widgetWithText(ElevatedButton, 'Starting...'),
+            )
+            .onPressed,
+        isNull,
+      );
 
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump();
