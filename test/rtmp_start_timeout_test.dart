@@ -95,9 +95,7 @@ void main() {
 
   group('RestClient.startSession', () {
     // AC-4
-    testWidgets('AC-4 응답이 없으면 9.9초엔 로딩, 10초에 TimeoutException', (
-      tester,
-    ) async {
+    testWidgets('AC-4 응답이 없으면 9.9초엔 로딩, 10초에 TimeoutException', (tester) async {
       final controller = _controller();
       unawaited(
         newClient().startSession(
@@ -286,9 +284,7 @@ void main() {
     });
 
     // AC-5 (the late stop failing is swallowed, and is not retried)
-    testWidgets('AC-5 늦은 세션의 stop 이 실패해도 예외가 새지 않고 재시도하지 않는다', (
-      tester,
-    ) async {
+    testWidgets('AC-5 늦은 세션의 stop 이 실패해도 예외가 새지 않고 재시도하지 않는다', (tester) async {
       server.stopFails = true;
       final controller = _controller();
       unawaited(
@@ -330,7 +326,9 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(hostFor(client, RtmpTranslationTab(service: tts)));
+      await tester.pumpWidget(
+        hostFor(client, RtmpTranslationTab(service: tts)),
+      );
       return ProviderScope.containerOf(
         tester.element(find.byType(RtmpTranslationTab)),
       );
@@ -379,6 +377,33 @@ void main() {
       await drain(tester);
     });
 
+    testWidgets('Start 대기 중에는 버튼에 스피너와 Starting... 이 보이고, 끝나면 Start 로 돌아온다', (
+      tester,
+    ) async {
+      await mountTab(tester, newClient());
+      await tapStart(tester);
+
+      await tester.pump(const Duration(milliseconds: 500));
+      final starting = find.widgetWithText(ElevatedButton, 'Starting...');
+      expect(starting, findsOneWidget);
+      expect(tester.widget<ElevatedButton>(starting).onPressed, isNull);
+      expect(
+        find.descendant(
+          of: starting,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.pump(const Duration(milliseconds: 9500));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 750));
+      expect(find.text('Starting...'), findsNothing);
+      expect(startOnPressed(tester), isNotNull);
+
+      await drain(tester);
+    });
+
     // AC-9
     testWidgets('AC-9 연결 거부면 기존 문구, 시간 초과 문구 없음', (tester) async {
       final container = await mountTab(tester, newClient());
@@ -417,9 +442,7 @@ void main() {
     });
 
     // AC-10
-    testWidgets('AC-10 시간 초과 뒤 늦게 성공하면 stop 1건, 화면 waiting 유지', (
-      tester,
-    ) async {
+    testWidgets('AC-10 시간 초과 뒤 늦게 성공하면 stop 1건, 화면 waiting 유지', (tester) async {
       final container = await mountTab(tester, newClient());
       await tapStart(tester);
       await tester.pump(const Duration(seconds: 10));
@@ -444,9 +467,7 @@ void main() {
     });
 
     // AC-10 (dispose between timeout and late arrival: the client still owns it)
-    testWidgets('AC-10 시간 초과 뒤 탭을 떠난 다음 늦게 성공해도 stop 정확히 1건', (
-      tester,
-    ) async {
+    testWidgets('AC-10 시간 초과 뒤 탭을 떠난 다음 늦게 성공해도 stop 정확히 1건', (tester) async {
       final client = newClient();
       final container = await mountTab(tester, client);
       await tapStart(tester);
@@ -493,9 +514,7 @@ void main() {
 
     // AC-10 (regression: an in-time arrival after swipe stays the orphan
     // path's job, and the client must not add a second stop)
-    testWidgets('AC-10 Start 중 탭을 떠나고 제한 안에 성공하면 stop 정확히 1건', (
-      tester,
-    ) async {
+    testWidgets('AC-10 Start 중 탭을 떠나고 제한 안에 성공하면 stop 정확히 1건', (tester) async {
       final client = newClient();
       final container = await mountTab(tester, client);
       await tapStart(tester);

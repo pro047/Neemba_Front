@@ -65,7 +65,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     wsClient = ref.read(rtmpWsClientProvider);
     restClient = ref.read(restClientProvider);
     screenFlowController = ref.read(rtmpScreenFlowProvider.notifier);
-    startSessionResultController = ref.read(startSessionResultProvider.notifier);
+    startSessionResultController = ref.read(
+      startSessionResultProvider.notifier,
+    );
     screenAwake = ref.read(screenAwakeProvider);
     listenService = ref.read(listenServiceProvider);
     super.initState();
@@ -283,9 +285,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     if (!mounted) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('세션 시작에 실패했습니다. 다시 시도해 주세요.')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('세션 시작에 실패했습니다. 다시 시도해 주세요.')));
   }
 
   /// Riverpod rejects provider mutations made during a widget life-cycle,
@@ -403,10 +405,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
                     items: const [
                       DropdownMenuItem(value: 'ko-KR', child: Text('Korean')),
                     ],
-                    onChanged:
-                        (v) => setState(() {
-                          sourceLangCode = v!;
-                        }),
+                    onChanged: (v) => setState(() {
+                      sourceLangCode = v!;
+                    }),
                     decoration: const InputDecoration(
                       labelText: 'Source Language',
                     ),
@@ -416,19 +417,17 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
                 Expanded(
                   child: DropdownButtonFormField<String>(
                     initialValue: targetLangCode,
-                    items:
-                        targetLanguageOptions
-                            .map(
-                              (option) => DropdownMenuItem(
-                                value: option.translationCode,
-                                child: Text(option.label),
-                              ),
-                            )
-                            .toList(),
-                    onChanged:
-                        (v) => setState(() {
-                          targetLangCode = v!;
-                        }),
+                    items: targetLanguageOptions
+                        .map(
+                          (option) => DropdownMenuItem(
+                            value: option.translationCode,
+                            child: Text(option.label),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setState(() {
+                      targetLangCode = v!;
+                    }),
                     decoration: const InputDecoration(
                       labelText: 'Target Language',
                     ),
@@ -445,7 +444,21 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
                 onPressed: (asyncRtmpResult.isLoading || _isStartingRtmp)
                     ? null
                     : _handleRtmpStart,
-                child: const Text('Start'),
+                // Same spinner + label as the MIC tab's Start button.
+                child: (asyncRtmpResult.isLoading || _isStartingRtmp)
+                    ? const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 12),
+                          Text('Starting...'),
+                        ],
+                      )
+                    : const Text('Start'),
               ),
             ),
             const SizedBox(height: 12),
