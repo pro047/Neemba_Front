@@ -421,6 +421,8 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                 ),
               ],
             ),
+            // Not _linkStatus: it keeps the last session's value after Stop.
+            const LinkStatusLine(status: null),
 
             const SizedBox(height: 12),
 
