@@ -21,9 +21,10 @@ const Duration kWsMaxBackoff = Duration(seconds: 30);
 /// 1·2·4·8·16·30 = 61초면 순수 다운링크 순단을 덮기에 충분하다.
 const int kWsMaxRetriesMic = 6;
 
-/// URL(RTMP) 세션에는 앱이 유지하는 업링크가 없어 세션이 스스로 죽지 않는다.
-/// 1·2·4·8·16·30×7 ≈ 241초까지 버틴다.
-const int kWsMaxRetriesRtmp = 12;
+/// maxRetries value for a session the app must never end on its own
+/// (URL/RTMP: no uplink the app keeps, so the session does not die by itself).
+/// Only stop/close or close code 4404 ends it.
+const int? kWsRetryUnlimited = null;
 
 /// 라이브가 아닌 세션에 붙었을 때 서버가 보내는 close code
 /// (`CLOSE_SESSION_NOT_FOUND`, services/python websocket.py). 이걸 받으면
@@ -55,30 +56,44 @@ const Duration kWsCloseTimeout = Duration(seconds: 3);
 /// pass through nginx untouched.
 const Duration kWsPingInterval = Duration(seconds: 15);
 
-/// Backoff for the [attempt]-th retry (1-based): initial * 2^(attempt-1),
-/// clamped to [max]. Uncapped doubling would reach ~34min by retry 12 — the
-/// cap keeps the whole budget inside the server's 5-minute reconnect window.
+/// Backoff for the [attempt]-th retry (1-based): min(initial * 2^(attempt-1),
+/// max). For 0 < initial <= max the result is always in [initial, max]: it
+/// never goes negative (Future.delayed would fire at once) or above max.
 Duration wsRetryBackoff(
   int attempt, {
   required Duration initial,
   required Duration max,
 }) {
-  // Shifting past the int64 width wraps negative, and a negative Duration makes
-  // Future.delayed fire immediately — the reconnect storm this cap exists to
-  // prevent. Anything that far out is already clamped anyway.
-  if (attempt >= 63) {
-    return max;
+  // Double step by step and stop once the cap is reached, so the value never
+  // grows past 2 * max and cannot wrap int64 (a single shift did, for
+  // attempts 55..62).
+  final maxMillis = max.inMilliseconds;
+  var millis = initial.inMilliseconds;
+  for (var i = 1; i < attempt && millis < maxMillis; i++) {
+    millis *= 2;
   }
-  final rawMillis = initial.inMilliseconds * (1 << (attempt - 1));
-  final backoffMillis = rawMillis > max.inMilliseconds
-      ? max.inMilliseconds
-      : rawMillis;
-  return Duration(milliseconds: backoffMillis);
+  return Duration(milliseconds: millis > maxMillis ? maxMillis : millis);
 }
 
 /// Whether another reconnect may be scheduled. [currentRetry] counts the
 /// retries already made, so the total attempt count is exactly [maxRetries].
-bool wsShouldRetry(int currentRetry, int maxRetries) => currentRetry < maxRetries;
+/// A null [maxRetries] means no budget: always true.
+bool wsShouldRetry(int currentRetry, int? maxRetries) =>
+    maxRetries == null || currentRetry < maxRetries;
+
+/// Adds the device's install id as `clientId` so the server can tell a
+/// reconnect from the same device apart from a new listener, and join its
+/// ws_blips rows to the diagnostics uploads that carry the same id. Without it
+/// the server mints a fresh uuid4 per connection. Other query parameters
+/// (sessionId) are kept as the backend sent them.
+Uri wsWithClientId(Uri uri, String? clientId) {
+  if (clientId == null || clientId.isEmpty) return uri;
+  return uri.replace(
+    queryParameters: {...uri.queryParameters, 'clientId': clientId},
+  );
+}
+
+String? _installedClientId() => diagnostics?.state?.installId;
 
 class WsClient {
   final Map<String, dynamic> _headers;
@@ -86,6 +101,7 @@ class WsClient {
   IOWebSocketChannel? _channel;
   StreamSubscription? _subscription;
   final Duration _pingInterval;
+  final String? Function() _clientId;
   bool _shouldReconnect = false;
   int _currentRetry = 0;
 
@@ -96,16 +112,28 @@ class WsClient {
   /// wakes up and discards that connect's channel.
   int _generation = 0;
 
+  bool _foreground = true;
+  bool _connected = false;
+
+  /// The retry chain that stopped because the app was not in the foreground.
+  /// [resume] re-enters that chain with a fresh budget; [generation] keeps a
+  /// chain that was superseded meanwhile from waking up.
+  ({int generation, Future<void> Function() resume})? _parked;
+
   WsClient({
     Map<String, dynamic>? headers,
     String? baseHttpUrl,
     Duration pingInterval = kWsPingInterval,
+    String? Function()? clientId,
   })  : _headers = headers ?? const {},
         _baseHttpUrl = baseHttpUrl,
-        _pingInterval = pingInterval;
+        _pingInterval = pingInterval,
+        _clientId = clientId ?? _installedClientId;
 
-  Uri _buildUri(String webSocketUrl) {
-    final rawUri = Uri.parse(webSocketUrl);
+  Uri _buildUri(String webSocketUrl) =>
+      wsWithClientId(_withBaseHost(Uri.parse(webSocketUrl)), _clientId());
+
+  Uri _withBaseHost(Uri rawUri) {
     if (_baseHttpUrl == null) return rawUri;
 
     final base = Uri.parse(_baseHttpUrl);
@@ -127,6 +155,25 @@ class WsClient {
     _shouldReconnect = false;
     _currentRetry = 0;
     _generation++;
+    _parked = null;
+  }
+
+  /// True from a completed handshake until the next disconnect of the current
+  /// chain, discard, or close.
+  bool get isConnected => _connected;
+
+  /// Default true. While false, a dropped connection parks its retry chain
+  /// instead of spending budget; setForeground(true) resumes it with a fresh
+  /// budget. Synchronous; the resumed chain runs unawaited.
+  void setForeground(bool foreground) {
+    _foreground = foreground;
+    if (!foreground) return;
+    final parked = _parked;
+    if (parked == null) return;
+    _parked = null;
+    if (parked.generation != _generation || !_shouldReconnect) return;
+    diag('ws.resume', {});
+    unawaited(parked.resume());
   }
 
   /// Releases the channel. Closing one that never finished its handshake never
@@ -138,6 +185,7 @@ class WsClient {
     final channel = _channel;
     _subscription = null;
     _channel = null;
+    _connected = false;
 
     try {
       await subscription?.cancel().timeout(kWsCloseTimeout);
@@ -162,16 +210,21 @@ class WsClient {
     required void Function(String) onText,
     // No default: MIC and URL sessions die by different rules, so the caller
     // has to state which budget applies rather than inherit the wrong one.
-    required int maxRetries,
+    // null = unlimited ([kWsRetryUnlimited]).
+    required int? maxRetries,
     Duration initialBackoff = const Duration(seconds: 1),
     Duration maxBackoff = kWsMaxBackoff,
     void Function(int attempt)? onReconnectAttempt,
     void Function()? onReconnected,
     void Function(Object error)? onPermanentFailure,
+    // Called once each time a drop parks the chain (app not in foreground).
+    // The next event for this chain is onReconnectAttempt(1) on resume.
+    void Function()? onParked,
   }) async {
     logD('WS connect (retry) session=${maskId(sessionId)} raw=${maskUrl(webSocketUrl)}');
     _shouldReconnect = true;
     _currentRetry = 0;
+    _parked = null;
     final generation = ++_generation;
     bool isCurrent() => generation == _generation && _shouldReconnect;
 
@@ -201,7 +254,21 @@ class WsClient {
       // connect() returns before the socket is open; ready completes only
       // after the handshake, so a failed connection throws here instead of
       // being mistaken for a live connection.
-      await channel.ready;
+      try {
+        await channel.ready;
+      } catch (_) {
+        // A channel that failed its handshake can never close cleanly, so
+        // leaving it in _channel would make the next retry's discard wait out
+        // kWsCloseTimeout. Release it in the background instead.
+        if (identical(_channel, channel)) _channel = null;
+        unawaited(
+          channel.sink
+              .close()
+              .timeout(kWsCloseTimeout)
+              .catchError((Object e) => logD('ws channel close failed: $e')),
+        );
+        rethrow;
+      }
       if (!isCurrent()) {
         // Superseded mid-handshake. The field may already hold a newer
         // chain's channel, so only this attempt's own socket is released.
@@ -229,6 +296,7 @@ class WsClient {
             onReconnectAttempt: onReconnectAttempt,
             onReconnected: onReconnected,
             onPermanentFailure: onPermanentFailure,
+            onParked: onParked,
             attemptConnect: retryConnect,
           ),
         ),
@@ -243,6 +311,7 @@ class WsClient {
             onReconnectAttempt: onReconnectAttempt,
             onReconnected: onReconnected,
             onPermanentFailure: onPermanentFailure,
+            onParked: onParked,
             attemptConnect: retryConnect,
           ),
         ),
@@ -251,6 +320,7 @@ class WsClient {
         // backoff). Cancelling on error keeps it to exactly one.
         cancelOnError: true,
       );
+      _connected = true;
 
       if (_currentRetry > 0) {
         diag('ws.reconnect.ok', {'attempts': _currentRetry});
@@ -276,6 +346,7 @@ class WsClient {
             onReconnectAttempt: onReconnectAttempt,
             onReconnected: onReconnected,
             onPermanentFailure: onPermanentFailure,
+            onParked: onParked,
             attemptConnect: retryConnect,
           ),
         );
@@ -291,12 +362,13 @@ class WsClient {
     required int generation,
     Object? error,
     int? closeCode,
-    required int maxRetries,
+    required int? maxRetries,
     required Duration initialBackoff,
     required Duration maxBackoff,
     required void Function(int attempt)? onReconnectAttempt,
     required void Function()? onReconnected,
     required void Function(Object error)? onPermanentFailure,
+    required void Function()? onParked,
     required Future<void> Function() attemptConnect,
   }) async {
     if (generation != _generation || !_shouldReconnect) {
@@ -304,6 +376,7 @@ class WsClient {
       return;
     }
 
+    _connected = false;
     logD('ws disconnected: $error (close code $closeCode)');
     diag('ws.disconnect', {
       'code': closeCode,
@@ -321,7 +394,7 @@ class WsClient {
       return;
     }
 
-    if (wsShouldRetry(_currentRetry, maxRetries)) {
+    Future<void> retry() async {
       _currentRetry += 1;
       onReconnectAttempt?.call(_currentRetry);
       await Future.delayed(
@@ -332,6 +405,25 @@ class WsClient {
         ),
       );
       await attemptConnect();
+    }
+
+    if (!_foreground) {
+      // The OS may cut the network while the screen is off, so retries made
+      // now would only burn the budget. Wait for the app to come back.
+      diag('ws.park', {'retry': _currentRetry});
+      _parked = (
+        generation: generation,
+        resume: () {
+          _currentRetry = 0;
+          return retry();
+        },
+      );
+      onParked?.call();
+      return;
+    }
+
+    if (wsShouldRetry(_currentRetry, maxRetries)) {
+      await retry();
     } else {
       // Distinguished from the close-code giveup above: this one means the
       // retry budget ran out, which is a different fix than a dead session.

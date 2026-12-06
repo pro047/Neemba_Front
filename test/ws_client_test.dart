@@ -2,7 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mvp/diagnostics.dart';
 import 'package:mvp/ws_client.dart';
+
+/// A finite retry budget for the tests below. Was kWsMaxRetriesRtmp (12), which
+/// is gone now that URL sessions retry without a budget; the assertions are
+/// about how any finite budget behaves, not about which tab uses it.
+const int _finiteBudget = 12;
 
 void main() {
   const initial = Duration(seconds: 1);
@@ -29,10 +35,58 @@ void main() {
     });
 
     test('never returns zero — a 0ms backoff is the reconnect storm', () {
-      for (var attempt = 1; attempt <= kWsMaxRetriesRtmp; attempt++) {
+      for (var attempt = 1; attempt <= _finiteBudget; attempt++) {
         expect(
           wsRetryBackoff(attempt, initial: initial, max: max).inMilliseconds,
           greaterThan(0),
+        );
+      }
+    });
+
+    // AC-228: an unlimited RTMP chain reaches attempt 55+ after ~25 minutes of
+    // outage. The old body computed initial * 2^(attempt-1) before clamping
+    // and overflowed int64 there (55 negative, 56 ~73k years, 59 zero).
+    test('AC-228 a = 1..200 전 구간에서 2^(a-1)초 또는 정확히 max (1s / 30s)', () {
+      for (var attempt = 1; attempt <= 200; attempt++) {
+        final expected = attempt <= 5
+            ? Duration(seconds: 1 << (attempt - 1))
+            : kWsMaxBackoff;
+        expect(
+          wsRetryBackoff(attempt, initial: initial, max: kWsMaxBackoff),
+          expected,
+          reason: 'attempt=$attempt',
+        );
+      }
+    });
+
+    test('AC-228 a = 1..200 전 구간에서 2^(a-1)ms 또는 정확히 max (1ms / 5ms)', () {
+      const smallInitial = Duration(milliseconds: 1);
+      const smallMax = Duration(milliseconds: 5);
+      for (var attempt = 1; attempt <= 200; attempt++) {
+        final expected = attempt <= 3
+            ? Duration(milliseconds: 1 << (attempt - 1))
+            : smallMax;
+        expect(
+          wsRetryBackoff(attempt, initial: smallInitial, max: smallMax),
+          expected,
+          reason: 'attempt=$attempt',
+        );
+      }
+    });
+
+    test('AC-228 경계: 오버플로가 나던 55·56·57·58·59·61·62 와 63·64 가 모두 max', () {
+      for (final attempt in const [54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]) {
+        final backoff = wsRetryBackoff(attempt, initial: initial, max: max);
+        expect(backoff, max, reason: 'attempt=$attempt');
+      }
+    });
+
+    test('AC-228 경계: initial == max 이면 모든 회차가 max 다', () {
+      for (var attempt = 1; attempt <= 200; attempt++) {
+        expect(
+          wsRetryBackoff(attempt, initial: max, max: max),
+          max,
+          reason: 'attempt=$attempt',
         );
       }
     });
@@ -40,27 +94,27 @@ void main() {
 
   group('wsShouldRetry', () {
     test('allows exactly maxRetries attempts, not one more', () {
-      expect(wsShouldRetry(kWsMaxRetriesRtmp - 1, kWsMaxRetriesRtmp), isTrue);
-      expect(wsShouldRetry(kWsMaxRetriesRtmp, kWsMaxRetriesRtmp), isFalse);
+      expect(wsShouldRetry(_finiteBudget - 1, _finiteBudget), isTrue);
+      expect(wsShouldRetry(_finiteBudget, _finiteBudget), isFalse);
     });
 
-    test('a full failure run makes exactly kWsMaxRetriesRtmp attempts', () {
+    test('a full failure run makes exactly maxRetries attempts', () {
       // Mirrors _handleDisconnect: the counter starts at 0 and is bumped
       // once per scheduled retry. The old `<=` gave 13 attempts here.
       var currentRetry = 0;
       var attempts = 0;
-      while (wsShouldRetry(currentRetry, kWsMaxRetriesRtmp)) {
+      while (wsShouldRetry(currentRetry, _finiteBudget)) {
         currentRetry += 1;
         attempts += 1;
       }
 
-      expect(attempts, kWsMaxRetriesRtmp);
+      expect(attempts, _finiteBudget);
     });
 
     test('permanent failure is reachable — the reset bug made it unreachable', () {
       // Before the fix the counter was reset to 0 on every synchronous
       // connect(), so this loop never terminated in practice.
-      expect(wsShouldRetry(kWsMaxRetriesRtmp, kWsMaxRetriesRtmp), isFalse);
+      expect(wsShouldRetry(_finiteBudget, _finiteBudget), isFalse);
     });
   });
 
@@ -114,11 +168,14 @@ void main() {
       expect(elapsed.elapsed, lessThan(kWsCloseTimeout * 3));
     });
 
-    test('탭별 예산이 서로 다르다 — 세션 수명 규칙이 다르기 때문', () {
+    test('AC-227 탭별 예산 — RTMP 는 무기한, MIC 는 6회', () {
       // MIC은 업링크가 10초 유예로 세션을 죽이므로 다운링크를 오래 붙잡을 이유가
-      // 없다. URL은 앱이 유지하는 업링크가 없어 세션이 스스로 죽지 않는다.
-      // 두 값이 같아지면 둘 중 하나는 근거 없이 정해진 것이다.
-      expect(kWsMaxRetriesMic, lessThan(kWsMaxRetriesRtmp));
+      // 없다. URL은 앱이 유지하는 업링크가 없어 세션이 스스로 죽지 않으므로
+      // 앱이 먼저 포기하지 않는다(PRD 결정 1). 끝내는 것은 Stop 과 4404 뿐이다.
+      expect(kWsRetryUnlimited, isNull);
+      expect(wsShouldRetry(1000, kWsRetryUnlimited), isTrue);
+      expect(kWsMaxRetriesMic, 6);
+      expect(wsShouldRetry(kWsMaxRetriesMic, kWsMaxRetriesMic), isFalse);
     });
 
     test('close()는 두 번 불러도 안전하다', () async {
@@ -150,7 +207,7 @@ void main() {
         sessionId: 'stale',
         webSocketUrl: url,
         onText: staleTexts.add,
-        maxRetries: kWsMaxRetriesRtmp,
+        maxRetries: _finiteBudget,
         initialBackoff: const Duration(milliseconds: 300),
         onReconnectAttempt: (_) {
           if (!sleeping.isCompleted) sleeping.complete();
@@ -166,7 +223,7 @@ void main() {
         sessionId: 'fresh',
         webSocketUrl: url,
         onText: freshTexts.add,
-        maxRetries: kWsMaxRetriesRtmp,
+        maxRetries: _finiteBudget,
       );
       await _waitFor(() => serverSockets.length == 2);
 
@@ -204,7 +261,7 @@ void main() {
         sessionId: 'silent',
         webSocketUrl: 'ws://127.0.0.1:${proxy.port}/ws',
         onText: (_) {},
-        maxRetries: kWsMaxRetriesRtmp,
+        maxRetries: _finiteBudget,
         initialBackoff: const Duration(milliseconds: 10),
         onReconnectAttempt: (_) => attempts++,
         onReconnected: () {
@@ -227,6 +284,96 @@ void main() {
       expect(stopwatch.elapsed, lessThan(interval * 2 + kWsCloseTimeout * 2));
     });
   });
+
+  group('clientId', () {
+    test('sessionId를 그대로 두고 clientId를 덧붙인다', () {
+      final uri = wsWithClientId(
+        Uri.parse('wss://neemba.app/ws?sessionId=abc'),
+        'install-1',
+      );
+      expect(uri.queryParameters, {'sessionId': 'abc', 'clientId': 'install-1'});
+      expect(uri.path, '/ws');
+    });
+
+    test('installId가 없으면 URL을 바꾸지 않는다 — 서버가 지금처럼 uuid4를 발급', () {
+      final raw = Uri.parse('wss://neemba.app/ws?sessionId=abc');
+      expect(wsWithClientId(raw, null), raw);
+      expect(wsWithClientId(raw, ''), raw);
+    });
+
+    test('기본값은 설치된 진단의 installId다', () async {
+      final requests = <Uri>[];
+      final server = await _startRecordingServer(requests);
+      final dir = await Directory.systemTemp.createTemp('ws_client_id');
+      installDiagnostics(Diagnostics(
+        directory: dir,
+        state: const DiagnosticsState(installId: 'install-1', ackedMaxSeq: -1),
+      ));
+      final client = WsClient();
+      addTearDown(() async {
+        resetDiagnostics();
+        await client.close();
+        await server.close(force: true);
+        await dir.delete(recursive: true);
+      });
+
+      await client.connectWithRetry(
+        sessionId: 's1',
+        webSocketUrl: 'ws://127.0.0.1:${server.port}/ws?sessionId=s1',
+        onText: (_) {},
+        maxRetries: _finiteBudget,
+      );
+      await _waitFor(() => requests.isNotEmpty);
+
+      expect(requests.single.queryParameters['clientId'], 'install-1');
+    });
+
+    test('재연결도 같은 sessionId·clientId로 붙는다', () async {
+      final requests = <Uri>[];
+      final sockets = <WebSocket>[];
+      final server = await _startRecordingServer(requests, sockets);
+      final client = WsClient(clientId: () => 'install-1');
+      addTearDown(() async {
+        await client.close();
+        await server.close(force: true);
+      });
+      final reconnected = Completer<void>();
+
+      await client.connectWithRetry(
+        sessionId: 's1',
+        webSocketUrl: 'ws://127.0.0.1:${server.port}/ws?sessionId=s1',
+        onText: (_) {},
+        maxRetries: _finiteBudget,
+        initialBackoff: const Duration(milliseconds: 10),
+        onReconnected: () {
+          if (!reconnected.isCompleted) reconnected.complete();
+        },
+      );
+      await _waitFor(() => sockets.length == 1);
+      await sockets.single.close(1011);
+      await reconnected.future.timeout(const Duration(seconds: 5));
+
+      expect(requests, hasLength(2));
+      for (final uri in requests) {
+        expect(uri.queryParameters, {'sessionId': 's1', 'clientId': 'install-1'});
+      }
+    });
+  });
+}
+
+/// Like [_startEchoServer], but also records each upgrade request's URI.
+Future<HttpServer> _startRecordingServer(
+  List<Uri> requests, [
+  List<WebSocket>? sockets,
+]) async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((request) async {
+    requests.add(request.uri);
+    final socket = await WebSocketTransformer.upgrade(request);
+    sockets?.add(socket);
+    socket.listen((_) {});
+  });
+  return server;
 }
 
 /// A loopback WebSocket server that records every accepted socket.

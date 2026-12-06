@@ -4,14 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:mvp/language_option.dart';
+import 'package:mvp/link_status.dart';
 import 'package:mvp/diagnostics.dart';
+import 'package:mvp/listen_service.dart';
 import 'package:mvp/log.dart';
 import 'package:mvp/provider/input_state_provider.dart';
+import 'package:mvp/provider/listen_service_provider.dart';
 import 'package:mvp/provider/rest_client_provider.dart';
 import 'package:mvp/provider/result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/provider/ws_client_provider.dart';
+import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/rest_client.dart';
+import 'package:mvp/screen_awake.dart';
+import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/tts_service.dart';
 import 'package:mvp/type.dart';
@@ -26,18 +32,29 @@ class RtmpTranslationTab extends ConsumerStatefulWidget {
       _RtmpTranslationTabState();
 }
 
-class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
+class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
+    with WidgetsBindingObserver {
+  static const String _awakeOwner = 'rtmp';
   String sourceLangCode = 'ko-KR',
       targetLangCode = englishTargetLanguage.translationCode;
   late final TextToSpeechService textToSpeechService;
   // Cached in initState so teardown never needs `ref` after dispose.
   late final WsClient wsClient;
   late final RestClient restClient;
+  late final ScreenAwakeController screenAwake;
+  late final ListenServiceController listenService;
   late final ScreenFlowController screenFlowController;
   late final StateController<AsyncValue<StartSessionResponse?>>
   startSessionResultController;
   List<String> texts = <String>[];
   bool _isStartingRtmp = false;
+  LinkStatus? _linkStatus;
+
+  // Callbacks outlive the State, so every one goes through the mounted guard.
+  void _applyLinkEvent(LinkEvent event) {
+    if (!mounted) return;
+    setState(() => _linkStatus = linkStatusAfter(_linkStatus, event));
+  }
 
   TargetLanguageOption get _targetLanguage =>
       targetLanguageOptionForCode(targetLangCode);
@@ -48,12 +65,67 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
     wsClient = ref.read(rtmpWsClientProvider);
     restClient = ref.read(restClientProvider);
     screenFlowController = ref.read(rtmpScreenFlowProvider.notifier);
-    startSessionResultController = ref.read(startSessionResultProvider.notifier);
+    startSessionResultController = ref.read(
+      startSessionResultProvider.notifier,
+    );
+    screenAwake = ref.read(screenAwakeProvider);
+    listenService = ref.read(listenServiceProvider);
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    wsClient.setForeground(
+      wsForegroundFor(
+        lifecycle: WidgetsBinding.instance.lifecycleState,
+        serviceRunning: listenService.isRunning,
+      ),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    wsClient.setForeground(
+      wsForegroundFor(
+        lifecycle: state,
+        serviceRunning: listenService.isRunning,
+      ),
+    );
+  }
+
+  /// While the foreground service runs, the socket is kept alive (no park)
+  /// even with the screen off.
+  void _syncWsForeground() {
+    if (!mounted) {
+      return;
+    }
+    wsClient.setForeground(
+      wsForegroundFor(
+        lifecycle: WidgetsBinding.instance.lifecycleState,
+        serviceRunning: listenService.isRunning,
+      ),
+    );
+  }
+
+  /// Reads the notification status without blocking Start. Uses only the
+  /// controller cached in initState (never `ref`) because it outlives awaits.
+  Future<void> _noticeIfNotificationDenied() async {
+    final status = await listenService.notificationPermissionStatus();
+    if (!mounted) {
+      // Not claimed, so the next Start still gets its chance.
+      return;
+    }
+    if (listenService.claimNotificationNotice(status)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(kNotificationPermissionNotice)),
+      );
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    // Idempotent: a State that never held the screen awake releases nothing.
+    screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
+    _syncWsForeground();
     // Swiping to the other tab disposes this State. `ref` is already unsafe
     // here (Riverpod throws once the widget is deactivated), so dispose talks
     // only to the notifiers cached in initState.
@@ -85,6 +157,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
     _setStartingRtmp(true);
     try {
       ref.read(inputStateProvider.notifier).state = InputState.rtmp;
+      // Not awaited: an unmocked channel reply can land outside fake-async.
+      unawaited(_noticeIfNotificationDenied());
 
       await restClient.startSession(
         // The controller, not `ref`: this await can outlive the widget when
@@ -109,43 +183,38 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
       final value = startSessionResultController.state.value;
       if (value == null) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('create session failed')),
+          SnackBar(
+            content: Text(
+              startFailureMessage(startSessionResultController.state.error),
+            ),
+          ),
         );
         return;
       }
 
+      _applyLinkEvent(LinkEvent.sessionStarted);
       screenFlowController.start();
+      screenAwake.hold(_awakeOwner);
+      unawaited(
+        listenService
+            .start(_awakeOwner, ListenServiceType.mediaPlayback)
+            .then((_) => _syncWsForeground()),
+      );
 
       await wsClient.connectWithRetry(
         sessionId: value.sessionId,
         webSocketUrl: value.webSocketUrl,
         onText: onText,
-        maxRetries: kWsMaxRetriesRtmp,
-        onReconnectAttempt: (attempt) {
-          // Guard against firing after the widget is disposed (e.g. right
-          // after Stop), which would make ScaffoldMessenger.of(context) unsafe.
-          if (!mounted) {
-            return;
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                '연결 끊김. 재연결 시도 중... ($attempt/$kWsMaxRetriesRtmp)',
-              ),
-            ),
-          );
-        },
-        onReconnected: () {
-          if (!mounted) {
-            return;
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('연결이 복구되었습니다.')),
-          );
-        },
+        maxRetries: kWsRetryUnlimited,
+        onReconnectAttempt: (_) => _applyLinkEvent(LinkEvent.reconnectAttempt),
+        onReconnected: () => _applyLinkEvent(LinkEvent.reconnected),
+        onParked: () => _applyLinkEvent(LinkEvent.parked),
         onPermanentFailure: (error) {
           // Same dispose-safety as the callbacks above: this can fire minutes
           // after Stop.
+          screenAwake.release(_awakeOwner);
+          listenService.stop(_awakeOwner);
+          _syncWsForeground();
           if (!mounted) {
             return;
           }
@@ -160,7 +229,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
         return;
       }
       texts = [];
-      setState(() {});
+      setState(() {
+        _linkStatus = linkStatusAfter(_linkStatus, LinkEvent.firstConnected);
+      });
     } catch (error) {
       await _handleRtmpStartFailure(error);
     } finally {
@@ -192,6 +263,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
   /// throw. Leaving the session alive on the server would strand it.
   Future<void> _handleRtmpStartFailure(Object error) async {
     logD('rtmp start failure: $error');
+    screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
+    _syncWsForeground();
     if (!mounted) {
       return;
     }
@@ -211,16 +285,18 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
     if (!mounted) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('세션 시작에 실패했습니다. 다시 시도해 주세요.')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('세션 시작에 실패했습니다. 다시 시도해 주세요.')));
   }
 
   /// Riverpod rejects provider mutations made during a widget life-cycle,
   /// dispose included, so the reset runs one event-loop turn later. By then the
   /// container itself may be gone (whole-app teardown), hence the guard.
   void _resetSessionStateLater() {
-    Future(() {
+    // A microtask, not Future(): it still runs after dispose returns, but it
+    // leaves no pending Timer behind for a widget test that ends mid-session.
+    Future.microtask(() {
       try {
         screenFlowController.reset();
         startSessionResultController.state = const AsyncValue.data(null);
@@ -236,6 +312,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
   ///
   /// Three stamps, not four — this tab has no capture stage to release.
   Future<void> _shutdownSession(StartSessionResponse? session) async {
+    screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
+    _syncWsForeground();
     // Synchronous, so no "연결 끊김" toast fires during teardown.
     wsClient.stopReconnecting();
     final elapsed = Stopwatch()..start();
@@ -300,13 +379,23 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            SizedBox(
-              width: double.infinity,
-              child: Text(
-                'URL',
-                textAlign: TextAlign.left,
-                style: TextStyle(fontSize: 18),
-              ),
+            // Title on the left, link status pinned to the top-right corner.
+            Row(
+              children: [
+                Text(
+                  'URL',
+                  textAlign: TextAlign.left,
+                  style: TextStyle(fontSize: 18),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    // Not _linkStatus: it keeps the last session's value after Stop.
+                    child: const LinkStatusLine(status: null),
+                  ),
+                ),
+              ],
             ),
             Row(
               children: [
@@ -316,10 +405,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
                     items: const [
                       DropdownMenuItem(value: 'ko-KR', child: Text('Korean')),
                     ],
-                    onChanged:
-                        (v) => setState(() {
-                          sourceLangCode = v!;
-                        }),
+                    onChanged: (v) => setState(() {
+                      sourceLangCode = v!;
+                    }),
                     decoration: const InputDecoration(
                       labelText: 'Source Language',
                     ),
@@ -329,19 +417,17 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
                 Expanded(
                   child: DropdownButtonFormField<String>(
                     initialValue: targetLangCode,
-                    items:
-                        targetLanguageOptions
-                            .map(
-                              (option) => DropdownMenuItem(
-                                value: option.translationCode,
-                                child: Text(option.label),
-                              ),
-                            )
-                            .toList(),
-                    onChanged:
-                        (v) => setState(() {
-                          targetLangCode = v!;
-                        }),
+                    items: targetLanguageOptions
+                        .map(
+                          (option) => DropdownMenuItem(
+                            value: option.translationCode,
+                            child: Text(option.label),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setState(() {
+                      targetLangCode = v!;
+                    }),
                     decoration: const InputDecoration(
                       labelText: 'Target Language',
                     ),
@@ -358,7 +444,21 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
                 onPressed: (asyncRtmpResult.isLoading || _isStartingRtmp)
                     ? null
                     : _handleRtmpStart,
-                child: const Text('Start'),
+                // Same spinner + label as the MIC tab's Start button.
+                child: (asyncRtmpResult.isLoading || _isStartingRtmp)
+                    ? const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 12),
+                          Text('Starting...'),
+                        ],
+                      )
+                    : const Text('Start'),
               ),
             ),
             const SizedBox(height: 12),
@@ -372,6 +472,10 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
+            Align(
+              alignment: Alignment.centerRight,
+              child: LinkStatusLine(status: _linkStatus),
+            ),
             Row(
               children: [
                 Expanded(

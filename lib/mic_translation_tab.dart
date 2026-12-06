@@ -5,20 +5,45 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:mvp/audio_capture_service.dart';
 import 'package:mvp/language_option.dart';
+import 'package:mvp/link_status.dart';
 import 'package:mvp/diagnostics.dart';
+import 'package:mvp/listen_service.dart';
 import 'package:mvp/log.dart';
 import 'package:mvp/mic_client.dart';
 import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/node_ws_client.dart';
 import 'package:mvp/provider/input_state_provider.dart';
+import 'package:mvp/provider/listen_service_provider.dart';
 import 'package:mvp/provider/mic_client_provider.dart';
 import 'package:mvp/provider/mic_result_provider.dart';
 import 'package:mvp/provider/node_ws_client_provider.dart';
+import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/provider/ws_client_provider.dart';
+import 'package:mvp/screen_awake.dart';
+import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
+
+enum MicResumeAction { none, showPendingNotice, endSession }
+
+/// What the MIC tab does when the app comes back to the foreground. There is
+/// no reconnect here: a dead link ends the session instead.
+MicResumeAction micResumeAction({
+  required bool hasSession,
+  required bool isStarting,
+  required bool downlinkConnected,
+  required bool uplinkConnected,
+  required bool hasPendingNotice,
+}) {
+  if (hasSession && !isStarting && (!downlinkConnected || !uplinkConnected)) {
+    return MicResumeAction.endSession;
+  }
+  return hasPendingNotice
+      ? MicResumeAction.showPendingNotice
+      : MicResumeAction.none;
+}
 
 class MicTranslationTab extends ConsumerStatefulWidget {
   final AudioCaptureService audioCapture;
@@ -34,7 +59,9 @@ class MicTranslationTab extends ConsumerStatefulWidget {
       _MicTranslationTabState();
 }
 
-class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
+class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
+    with WidgetsBindingObserver {
+  static const String _awakeOwner = 'mic';
   String sourceLangCode = 'ko-KR',
       targetLangCode = englishTargetLanguage.translationCode;
   late final AudioCaptureService audioCapture;
@@ -48,8 +75,21 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
   late final StateController<AsyncValue<StartSessionResponse?>>
   micResultController;
   late final ScreenFlowController screenFlowController;
+  late final ScreenAwakeController screenAwake;
+  late final ListenServiceController listenService;
+  bool _isForeground = true;
+  // Session-end notice held back while the app is not in the foreground; the
+  // cleanup itself is not deferred, only the snackbar.
+  String? _pendingEndNotice;
   List<String> texts = <String>[];
   bool _isStartingMic = false;
+  LinkStatus? _linkStatus;
+
+  // Callbacks outlive the State, so every one goes through the mounted guard.
+  void _applyLinkEvent(LinkEvent event) {
+    if (!mounted) return;
+    setState(() => _linkStatus = linkStatusAfter(_linkStatus, event));
+  }
 
   TargetLanguageOption get _targetLanguage =>
       targetLanguageOptionForCode(targetLangCode);
@@ -63,12 +103,76 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     micClient = ref.read(micClientProvider);
     micResultController = ref.read(micResultProvider.notifier);
     screenFlowController = ref.read(micScreenFlowProvider.notifier);
+    screenAwake = ref.read(screenAwakeProvider);
+    listenService = ref.read(listenServiceProvider);
+    _isForeground = isAppForeground(WidgetsBinding.instance.lifecycleState);
     _initAudioCapture();
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Updated first so a snackbar raised below is not held back again.
+    _isForeground = isAppForeground(state);
+    if (!_isForeground || !mounted) {
+      return;
+    }
+    final session = micResultController.state.value;
+    final action = micResumeAction(
+      hasSession: session != null,
+      isStarting: _isStartingMic,
+      downlinkConnected: wsClient.isConnected,
+      uplinkConnected: nodeWs.stats.connected,
+      hasPendingNotice: _pendingEndNotice != null,
+    );
+    switch (action) {
+      case MicResumeAction.endSession:
+        diag('mic.resume.end', {
+          'down': wsClient.isConnected,
+          'up': nodeWs.stats.connected,
+        });
+        unawaited(
+          _handleMicStartFailure(
+            session,
+            error: 'link down on resume',
+            snackBarMessage: '세션이 종료되었습니다. 다시 시작해 주세요.',
+          ),
+        );
+      case MicResumeAction.showPendingNotice:
+        final notice = _pendingEndNotice;
+        _pendingEndNotice = null;
+        if (notice != null) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(notice)));
+        }
+      case MicResumeAction.none:
+        break;
+    }
+  }
+
+  /// Reads the notification status without blocking Start. Uses only the
+  /// controller cached in initState (never `ref`) because it outlives awaits.
+  Future<void> _noticeIfNotificationDenied() async {
+    final status = await listenService.notificationPermissionStatus();
+    if (!mounted) {
+      // Not claimed, so the next Start still gets its chance.
+      return;
+    }
+    if (listenService.claimNotificationNotice(status)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(kNotificationPermissionNotice)),
+      );
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    // Idempotent: a State that never held the screen awake releases nothing.
+    screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
     // Swiping to the other tab disposes this State. `ref` is already unsafe
     // here (Riverpod throws once the widget is deactivated), so dispose talks
     // only to the notifiers cached in initState.
@@ -90,7 +194,9 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
   /// dispose included, so the reset runs one event-loop turn later. By then the
   /// container itself may be gone (whole-app teardown), hence the guard.
   void _resetSessionStateLater() {
-    Future(() {
+    // A microtask, not Future(): it still runs after dispose returns, but it
+    // leaves no pending Timer behind for a widget test that ends mid-session.
+    Future.microtask(() {
       try {
         screenFlowController.reset();
         micResultController.state = const AsyncValue.data(null);
@@ -129,6 +235,8 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     // Order matters: silence the retry loop synchronously, release local
     // hardware, and only then touch sockets and the server. Anything that can
     // block on the network must sit behind the microphone being released.
+    screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
     wsClient.stopReconnecting();
     // Stamped per stage, not just at the ends. When the session-ended snackbar
     // failed to appear on 2026-08-20 the two candidates were "too slow to see"
@@ -183,6 +291,8 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     Object? error,
     String? snackBarMessage,
   }) async {
+    screenAwake.release(_awakeOwner);
+    listenService.stop(_awakeOwner);
     if (!mounted) {
       // dispose() owns the teardown once we are unmounted.
       return;
@@ -197,6 +307,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
     await _shutdownSession(session);
 
     if (!mounted || snackBarMessage == null) {
+      return;
+    }
+
+    if (!_isForeground) {
+      // The screen is off or covered, so nobody would see this snackbar.
+      _pendingEndNotice = snackBarMessage;
       return;
     }
 
@@ -257,13 +373,23 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            SizedBox(
-              width: double.infinity,
-              child: Text(
-                'MIC',
-                textAlign: TextAlign.left,
-                style: TextStyle(fontSize: 18),
-              ),
+            // Title on the left, link status pinned to the top-right corner.
+            Row(
+              children: [
+                Text(
+                  'MIC',
+                  textAlign: TextAlign.left,
+                  style: TextStyle(fontSize: 18),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    // Not _linkStatus: it keeps the last session's value after Stop.
+                    child: const LinkStatusLine(status: null),
+                  ),
+                ),
+              ],
             ),
             Row(
               children: [
@@ -322,6 +448,9 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
                             _setStartingMic(true);
                             ref.read(inputStateProvider.notifier).state =
                                 InputState.mic;
+                            // Not awaited: an unmocked channel reply can land
+                            // outside fake-async.
+                            unawaited(_noticeIfNotificationDenied());
 
                             await micClient.startMic(
                               // The controller, not `ref`: this await can
@@ -342,8 +471,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
                             session = micResultController.state.value;
                             if (session == null) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('create session failed'),
+                                SnackBar(
+                                  content: Text(
+                                    startFailureMessage(
+                                      micResultController.state.error,
+                                    ),
+                                  ),
                                 ),
                               );
                               return;
@@ -382,35 +515,27 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
                             // Flip the screen before the socket work, matching
                             // the URL tab: connectWithRetry throwing must land
                             // in catch, not overwrite the failure state.
+                            _applyLinkEvent(LinkEvent.sessionStarted);
                             ref.read(micScreenFlowProvider.notifier).start();
+                            screenAwake.hold(_awakeOwner);
+                            unawaited(
+                              listenService.start(
+                                _awakeOwner,
+                                ListenServiceType.microphoneMediaPlayback,
+                              ),
+                            );
 
                             await wsClient.connectWithRetry(
                               sessionId: session.sessionId,
                               webSocketUrl: session.webSocketUrl,
                               onText: onText,
                               maxRetries: kWsMaxRetriesMic,
-                              onReconnectAttempt: (attempt) {
-                                if (!mounted) {
-                                  return;
-                                }
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      '연결 끊김. 재연결 시도 중... ($attempt/$kWsMaxRetriesMic)',
-                                    ),
-                                  ),
-                                );
-                              },
-                              onReconnected: () {
-                                if (!mounted) {
-                                  return;
-                                }
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('연결이 복구되었습니다.'),
-                                  ),
-                                );
-                              },
+                              onReconnectAttempt: (_) => _applyLinkEvent(
+                                LinkEvent.reconnectAttempt,
+                              ),
+                              onReconnected: () =>
+                                  _applyLinkEvent(LinkEvent.reconnected),
+                              onParked: () => _applyLinkEvent(LinkEvent.parked),
                               onPermanentFailure: (error) {
                                 if (!mounted) {
                                   return;
@@ -430,7 +555,12 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
                             }
 
                             texts = [];
-                            setState(() {});
+                            setState(() {
+                              _linkStatus = linkStatusAfter(
+                                _linkStatus,
+                                LinkEvent.firstConnected,
+                              );
+                            });
 
                             logD(ref.read(inputStateProvider.notifier).state);
                           } catch (error) {
@@ -483,6 +613,10 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
+            Align(
+              alignment: Alignment.centerRight,
+              child: LinkStatusLine(status: _linkStatus),
+            ),
             Row(
               children: [
                 Expanded(
