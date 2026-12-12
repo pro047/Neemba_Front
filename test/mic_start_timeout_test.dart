@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_audio_capture/flutter_audio_capture.dart';
@@ -22,6 +23,10 @@ import 'package:mvp/type.dart';
 
 const String _timeoutText = 'Server is not responding. Please try again.';
 const String _failedText = 'create session failed';
+const String _unreachableText =
+    "Couldn't reach the server. Please try again later.";
+const String _serverErrorText =
+    "The server couldn't start the session. Please try again later.";
 const String _startPath = '/api/mic/start';
 const String _stopPath = '/api/mic/stop';
 
@@ -108,8 +113,13 @@ void main() {
     server = _FakeServer();
   });
 
-  MicClient newClient() =>
-      MicClient(ApiConfig.local(), httpClient: server.client);
+  // The device check is injected so no test reaches the real plugin channel;
+  // [wifi] keeps a refused connection on the "unreachable" path.
+  MicClient newClient() => MicClient(
+    ApiConfig.local(),
+    httpClient: server.client,
+    checkConnectivity: () async => const [ConnectivityResult.wifi],
+  );
 
   group('MicClient.startMic', () {
     // AC-11
@@ -305,15 +315,16 @@ void main() {
       await drain(tester);
     });
 
-    // AC-14
-    testWidgets('AC-14 연결 거부면 기존 문구, 시간 초과 문구 없음', (tester) async {
+    // AC-14 (start-fail-cause: refused + network present -> unreachable)
+    testWidgets('AC-14 연결 거부면 서버에 닿지 못함 문구, 시간 초과 문구 없음', (tester) async {
       final container = await mountTab(tester, newClient());
       await tapStart(tester);
       server.refuse(0);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 750));
 
-      expect(find.text(_failedText), findsOneWidget);
+      expect(find.text(_unreachableText), findsOneWidget);
+      expect(find.text(_failedText), findsNothing);
       expect(find.text(_timeoutText), findsNothing);
       expectStartReleased(tester);
       expect(
@@ -327,8 +338,8 @@ void main() {
       await drain(tester);
     });
 
-    // AC-14
-    testWidgets('AC-14 500 + 비JSON 본문이면 기존 문구, 시간 초과 문구 없음', (
+    // AC-14 (start-fail-cause: 5xx -> server error copy)
+    testWidgets('AC-14 500 + 비JSON 본문이면 서버 오류 문구, 시간 초과 문구 없음', (
       tester,
     ) async {
       await mountTab(tester, newClient());
@@ -337,7 +348,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 750));
 
-      expect(find.text(_failedText), findsOneWidget);
+      expect(find.text(_serverErrorText), findsOneWidget);
+      expect(find.text(_failedText), findsNothing);
       expect(find.text(_timeoutText), findsNothing);
       expectStartReleased(tester);
       await drain(tester);

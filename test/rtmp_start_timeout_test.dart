@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -16,11 +17,16 @@ import 'package:mvp/provider/result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/rest_client.dart';
 import 'package:mvp/rtmp_translation_tab.dart';
+import 'package:mvp/start_request.dart';
 import 'package:mvp/tts_service.dart';
 import 'package:mvp/type.dart';
 
 const String _timeoutText = 'Server is not responding. Please try again.';
 const String _failedText = 'create session failed';
+const String _unreachableText =
+    "Couldn't reach the server. Please try again later.";
+const String _serverErrorText =
+    "The server couldn't start the session. Please try again later.";
 const String _startPath = '/api/sessions/start';
 const String _stopPath = '/api/sessions/stop';
 
@@ -90,8 +96,13 @@ void main() {
     server = _FakeServer();
   });
 
-  RestClient newClient() =>
-      RestClient(ApiConfig.local(), httpClient: server.client);
+  // The device check is injected so no test reaches the real plugin channel;
+  // [wifi] keeps a refused connection on the "unreachable" path.
+  RestClient newClient() => RestClient(
+    ApiConfig.local(),
+    httpClient: server.client,
+    checkConnectivity: () async => const [ConnectivityResult.wifi],
+  );
 
   group('RestClient.startSession', () {
     // AC-4
@@ -249,7 +260,16 @@ void main() {
       await tester.pump();
 
       expect(controller.state.hasError, isTrue);
-      expect(controller.state.error, isA<http.ClientException>());
+      // Still the original cause, not a TimeoutException — now wrapped with
+      // the device network check taken after it.
+      expect(
+        controller.state.error,
+        isA<StartConnectionFailure>().having(
+          (e) => e.cause,
+          'cause',
+          isA<http.ClientException>(),
+        ),
+      );
       await tester.pump(const Duration(seconds: 20));
       expect(server.stopped, isEmpty);
     });
@@ -412,15 +432,16 @@ void main() {
       await drain(tester);
     });
 
-    // AC-9
-    testWidgets('AC-9 연결 거부면 기존 문구, 시간 초과 문구 없음', (tester) async {
+    // AC-9 (start-fail-cause: refused + network present -> unreachable)
+    testWidgets('AC-9 연결 거부면 서버에 닿지 못함 문구, 시간 초과 문구 없음', (tester) async {
       final container = await mountTab(tester, newClient());
       await tapStart(tester);
       server.refuse(0);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 750));
 
-      expect(find.text(_failedText), findsOneWidget);
+      expect(find.text(_unreachableText), findsOneWidget);
+      expect(find.text(_failedText), findsNothing);
       expect(find.text(_timeoutText), findsNothing);
       expect(startOnPressed(tester), isNotNull);
       expect(
@@ -435,15 +456,16 @@ void main() {
       await drain(tester);
     });
 
-    // AC-9
-    testWidgets('AC-9 500 + 비JSON 본문이면 기존 문구, 시간 초과 문구 없음', (tester) async {
+    // AC-9 (start-fail-cause: 5xx -> server error copy)
+    testWidgets('AC-9 500 + 비JSON 본문이면 서버 오류 문구, 시간 초과 문구 없음', (tester) async {
       await mountTab(tester, newClient());
       await tapStart(tester);
       server.serverError(0);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 750));
 
-      expect(find.text(_failedText), findsOneWidget);
+      expect(find.text(_serverErrorText), findsOneWidget);
+      expect(find.text(_failedText), findsNothing);
       expect(find.text(_timeoutText), findsNothing);
       expect(startOnPressed(tester), isNotNull);
       await drain(tester);
