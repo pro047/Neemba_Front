@@ -24,6 +24,8 @@ import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
 
 class RtmpTranslationTab extends ConsumerStatefulWidget {
+  static const Key subtitleBoxKey = Key('rtmp-subtitle-box');
+
   final TextToSpeechService service;
   const RtmpTranslationTab({super.key, required this.service});
 
@@ -468,81 +470,89 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     }
 
     Widget successView() {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: LinkStatusLine(status: _linkStatus),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: InputDecorator(
-                    decoration: InputDecoration(labelText: 'Source Language'),
-                    child: Text('Korean'),
+      // Bottom only: the AppBar already covers the top inset.
+      return SafeArea(
+        top: false,
+        left: false,
+        right: false,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Align(
+                alignment: Alignment.centerRight,
+                child: LinkStatusLine(status: _linkStatus),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'Source Language'),
+                      child: Text('Korean'),
+                    ),
+                  ),
+                  Expanded(
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'Target Language'),
+                      child: Text(_targetLanguage.label),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () async {
+                    final session = startSessionResultController.state.value;
+
+                    screenFlowController.reset();
+                    // Clear before tearing down. An offline stop used to throw
+                    // straight out of onPressed as an uncaught async error, and
+                    // the stale session then got stopped a second time from
+                    // dispose(); _shutdownSession swallows that throw now, and
+                    // clearing first closes the tab-swipe window too.
+                    startSessionResultController.state = const AsyncValue.data(
+                      null,
+                    );
+
+                    await _shutdownSession(session);
+                  },
+                  child: const Text('Stop'),
+                ),
+              ),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () {
+                    texts = [];
+                    // Subtitles that are gone from the screen should not keep
+                    // being read aloud. Matches the MIC tab.
+                    unawaited(textToSpeechService.stop());
+                    setState(() {});
+                  },
+                  child: Text('Clear Text'),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              Expanded(
+                child: Container(
+                  key: RtmpTranslationTab.subtitleBoxKey,
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey, width: 1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  width: double.infinity,
+                  child: SubtitleListView(
+                    texts: texts,
+                    speakingIndex: current,
+                    onTapItem: handleTap,
                   ),
                 ),
-                Expanded(
-                  child: InputDecorator(
-                    decoration: InputDecoration(labelText: 'Target Language'),
-                    child: Text(_targetLanguage.label),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () async {
-                  final session = startSessionResultController.state.value;
-
-                  screenFlowController.reset();
-                  // Clear before tearing down. An offline stop used to throw
-                  // straight out of onPressed as an uncaught async error, and
-                  // the stale session then got stopped a second time from
-                  // dispose(); _shutdownSession swallows that throw now, and
-                  // clearing first closes the tab-swipe window too.
-                  startSessionResultController.state = const AsyncValue.data(
-                    null,
-                  );
-
-                  await _shutdownSession(session);
-                },
-                child: const Text('Stop'),
               ),
-            ),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () {
-                  texts = [];
-                  // Subtitles that are gone from the screen should not keep
-                  // being read aloud. Matches the MIC tab.
-                  unawaited(textToSpeechService.stop());
-                  setState(() {});
-                },
-                child: Text('Clear Text'),
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.grey, width: 1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              height: 400,
-              width: double.infinity,
-              child: SubtitleListView(
-                texts: texts,
-                speakingIndex: current,
-                onTapItem: handleTap,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }

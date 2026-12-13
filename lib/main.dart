@@ -8,6 +8,7 @@ import 'package:mvp/diagnostics.dart';
 import 'package:mvp/diagnostics_upload.dart';
 import 'package:mvp/log.dart';
 import 'package:mvp/mode_select_screen.dart';
+import 'package:mvp/orientation_lock.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -19,6 +20,7 @@ void main() {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
+      await lockPortrait();
 
       await _installDiagnostics();
 

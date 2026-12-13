@@ -46,6 +46,8 @@ MicResumeAction micResumeAction({
 }
 
 class MicTranslationTab extends ConsumerStatefulWidget {
+  static const Key subtitleBoxKey = Key('mic-subtitle-box');
+
   final AudioCaptureService audioCapture;
   final MicServerTtsService micTtsService;
   const MicTranslationTab({
@@ -609,76 +611,84 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
     }
 
     Widget successView() {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: LinkStatusLine(status: _linkStatus),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: InputDecorator(
-                    decoration: InputDecoration(labelText: 'Source Language'),
-                    child: Text('Korean'),
+      // Bottom only: the AppBar already covers the top inset.
+      return SafeArea(
+        top: false,
+        left: false,
+        right: false,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Align(
+                alignment: Alignment.centerRight,
+                child: LinkStatusLine(status: _linkStatus),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'Source Language'),
+                      child: Text('Korean'),
+                    ),
+                  ),
+                  Expanded(
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'Target Language'),
+                      child: Text(_targetLanguage.label),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () async {
+                    final session = micResultController.state.value;
+
+                    ref.read(micScreenFlowProvider.notifier).reset();
+                    // Clear before tearing down, as _handleMicStartFailure does.
+                    // The teardown can run for seconds, and a tab swipe inside
+                    // that window would see session != null and stop the same id
+                    // a second time.
+                    micResultController.state = const AsyncValue.data(null);
+
+                    await _shutdownSession(session);
+                  },
+                  child: const Text('Stop'),
+                ),
+              ),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () {
+                    texts = [];
+                    unawaited(micTtsService.stop());
+                    setState(() {});
+                  },
+                  child: Text('Clear Text'),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              Expanded(
+                child: Container(
+                  key: MicTranslationTab.subtitleBoxKey,
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey, width: 1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  width: double.infinity,
+                  child: SubtitleListView(
+                    texts: texts,
+                    speakingIndex: current,
+                    onTapItem: handleTap,
                   ),
                 ),
-                Expanded(
-                  child: InputDecorator(
-                    decoration: InputDecoration(labelText: 'Target Language'),
-                    child: Text(_targetLanguage.label),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () async {
-                  final session = micResultController.state.value;
-
-                  ref.read(micScreenFlowProvider.notifier).reset();
-                  // Clear before tearing down, as _handleMicStartFailure does.
-                  // The teardown can run for seconds, and a tab swipe inside
-                  // that window would see session != null and stop the same id
-                  // a second time.
-                  micResultController.state = const AsyncValue.data(null);
-
-                  await _shutdownSession(session);
-                },
-                child: const Text('Stop'),
               ),
-            ),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () {
-                  texts = [];
-                  unawaited(micTtsService.stop());
-                  setState(() {});
-                },
-                child: Text('Clear Text'),
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.grey, width: 1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              height: 400,
-              width: double.infinity,
-              child: SubtitleListView(
-                texts: texts,
-                speakingIndex: current,
-                onTapItem: handleTap,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
