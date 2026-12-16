@@ -1,0 +1,125 @@
+import 'package:flutter/services.dart';
+import 'package:mvp/diagnostics.dart';
+import 'package:mvp/listen_service.dart' show kListenServiceChannelName;
+import 'package:mvp/log.dart';
+
+/// Methods added to the listen_service channel (MainActivity.kt).
+const String kMicPermissionRequest = 'micPermissionRequest';
+const String kOpenAppSettings = 'openAppSettings';
+
+/// PRD US-1 / US-2 copy.
+const String kMicPermissionNeededMessage =
+    'Microphone permission is needed to start translation.';
+const String kMicPermissionOffMessage =
+    'Microphone permission is off. Allow it in Settings.';
+const String kMicPermissionSettingsAction = 'Settings';
+
+enum MicPermissionStatus { granted, denied, permanentlyDenied }
+
+/// Native reply shape (facts only, no policy):
+///   {'granted': bool, 'cancelled': bool, 'canAskAgain': bool}
+/// Rules, first match wins:
+///   1. reply is a Map and reply['granted'] == true          → granted
+///   2. reply is a Map and reply['cancelled'] == true        → denied
+///   3. reply is a Map and reply['canAskAgain'] == false     → permanentlyDenied
+///   4. anything else                                        → denied
+MicPermissionStatus classifyMicPermissionReply(Object? reply) {
+  if (reply is! Map) return MicPermissionStatus.denied;
+  if (reply['granted'] == true) return MicPermissionStatus.granted;
+  if (reply['cancelled'] == true) return MicPermissionStatus.denied;
+  if (reply['canAskAgain'] == false) {
+    return MicPermissionStatus.permanentlyDenied;
+  }
+  return MicPermissionStatus.denied;
+}
+
+/// What the tab shows for a status.
+class MicPermissionNotice {
+  const MicPermissionNotice({
+    required this.message,
+    required this.offerSettings,
+  });
+
+  final String message;
+  final bool offerSettings;
+}
+
+/// null for granted: nothing to show.
+MicPermissionNotice? micPermissionNotice(MicPermissionStatus status) {
+  switch (status) {
+    case MicPermissionStatus.granted:
+      return null;
+    case MicPermissionStatus.denied:
+      return const MicPermissionNotice(
+        message: kMicPermissionNeededMessage,
+        offerSettings: false,
+      );
+    case MicPermissionStatus.permanentlyDenied:
+      return const MicPermissionNotice(
+        message: kMicPermissionOffMessage,
+        offerSettings: true,
+      );
+  }
+}
+
+abstract interface class MicPermissionPlatform {
+  /// Raw native reply (see classifyMicPermissionReply). May throw.
+  Future<Object?> requestMicPermission();
+
+  /// May throw.
+  Future<void> openAppSettings();
+}
+
+class MethodChannelMicPermissionPlatform implements MicPermissionPlatform {
+  const MethodChannelMicPermissionPlatform();
+
+  static const MethodChannel channel = MethodChannel(kListenServiceChannelName);
+
+  // No Future.timeout: see MethodChannelListenServicePlatform.
+  @override
+  Future<Object?> requestMicPermission() {
+    return channel.invokeMethod<Object?>(kMicPermissionRequest);
+  }
+
+  @override
+  Future<void> openAppSettings() {
+    return channel.invokeMethod<void>(kOpenAppSettings);
+  }
+}
+
+class MicPermissionGate {
+  MicPermissionGate(this._platform);
+
+  final MicPermissionPlatform _platform;
+
+  /// Never throws. A failed platform call counts as denied.
+  Future<MicPermissionStatus> ensure() async {
+    Object? reply;
+    try {
+      reply = await _platform.requestMicPermission();
+    } catch (error) {
+      logD('mic permission request failed: $error');
+    }
+
+    final status = classifyMicPermissionReply(reply);
+    // Nothing is recorded when granted, so that path stays as it was.
+    if (status != MicPermissionStatus.granted) {
+      final facts = reply is Map ? reply : null;
+      diag('mic.permission', {
+        'result': status.name,
+        'cancelled': facts?['cancelled'],
+        'canAskAgain': facts?['canAskAgain'],
+      });
+    }
+    return status;
+  }
+
+  /// Never throws.
+  Future<void> openAppSettings() async {
+    try {
+      await _platform.openAppSettings();
+    } catch (error) {
+      logD('open app settings failed: $error');
+    }
+  }
+}

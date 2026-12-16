@@ -12,11 +12,13 @@ import 'package:mvp/audio_capture_service.dart';
 import 'package:mvp/link_status.dart';
 import 'package:mvp/listen_service.dart';
 import 'package:mvp/mic_client.dart';
+import 'package:mvp/mic_permission.dart';
 import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/mic_translation_tab.dart';
 import 'package:mvp/node_ws_client.dart';
 import 'package:mvp/provider/listen_service_provider.dart';
 import 'package:mvp/provider/mic_client_provider.dart';
+import 'package:mvp/provider/mic_permission_provider.dart';
 import 'package:mvp/provider/mic_result_provider.dart';
 import 'package:mvp/provider/node_ws_client_provider.dart';
 import 'package:mvp/provider/screen_awake_provider.dart';
@@ -25,6 +27,18 @@ import 'package:mvp/provider/ws_client_provider.dart';
 import 'package:mvp/screen_awake.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
+
+/// AC-19: answers "granted" at once so the Start flow these tests were written
+/// for still reaches startMic once the permission gate sits in front of it.
+class _GrantedMicPermission implements MicPermissionPlatform {
+  const _GrantedMicPermission();
+
+  @override
+  Future<Object?> requestMicPermission() async => const {'granted': true};
+
+  @override
+  Future<void> openAppSettings() async {}
+}
 
 const String _sessionEnded = '세션이 종료되었습니다. 다시 시작해 주세요.';
 const String _recoveryFailed = '연결 복구 실패. 다시 시작해 주세요.';
@@ -325,6 +339,10 @@ void main() {
   // Inline: `Override` is not exported from the flutter_riverpod barrel.
   Widget hostFor(Widget child) => ProviderScope(
     overrides: [
+      // AC-19
+      micPermissionProvider.overrideWithValue(
+        MicPermissionGate(const _GrantedMicPermission()),
+      ),
       micClientProvider.overrideWithValue(micClient),
       nodeWsClientProvider.overrideWithValue(nodeWs),
       micWsClientProvider.overrideWithValue(wsClient),
