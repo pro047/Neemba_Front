@@ -93,6 +93,16 @@ Uri wsWithClientId(Uri uri, String? clientId) {
   );
 }
 
+/// Sets the `lang` query on the downlink URL the server handed out, so the
+/// server translates this listener's subtitles into [lang]. Other query
+/// parameters (sessionId) are kept; an existing `lang` is replaced.
+String wsUrlWithLang(String webSocketUrl, String lang) {
+  final uri = Uri.parse(webSocketUrl);
+  return uri
+      .replace(queryParameters: {...uri.queryParameters, 'lang': lang})
+      .toString();
+}
+
 String? _installedClientId() => diagnostics?.state?.installId;
 
 class WsClient {
@@ -223,6 +233,9 @@ class WsClient {
   }) async {
     logD('WS connect (retry) session=${maskId(sessionId)} raw=${maskUrl(webSocketUrl)}');
     _shouldReconnect = true;
+    diag('ws.connect', {
+      'lang': Uri.parse(webSocketUrl).queryParameters['lang'],
+    });
     _currentRetry = 0;
     _parked = null;
     final generation = ++_generation;

@@ -170,6 +170,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   /// second press would re-enter the shared WsClient, resetting the first
   /// chain's retry counter and racing two chains over one channel.
   Future<void> _handleRtmpStart() async {
+    // Pinned before any await: the dropdown stays live while the POST runs.
+    final targetLang = targetLangCode;
     _setStartingRtmp(true);
     try {
       ref.read(inputStateProvider.notifier).state = InputState.rtmp;
@@ -181,7 +183,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
         // the tab is swiped.
         startSessionResultController,
         sourceLang: sourceLangCode,
-        targetLang: targetLangCode,
+        targetLang: targetLang,
       );
 
       if (!mounted) {
@@ -219,7 +221,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
 
       await wsClient.connectWithRetry(
         sessionId: value.sessionId,
-        webSocketUrl: value.webSocketUrl,
+        webSocketUrl: wsUrlWithLang(value.webSocketUrl, targetLang),
         onText: onText,
         maxRetries: kWsRetryUnlimited,
         onReconnectAttempt: (_) => _applyLinkEvent(LinkEvent.reconnectAttempt),
