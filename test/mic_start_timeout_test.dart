@@ -14,12 +14,26 @@ import 'package:http/testing.dart';
 import 'package:mvp/api_config.dart';
 import 'package:mvp/audio_capture_service.dart';
 import 'package:mvp/mic_client.dart';
+import 'package:mvp/mic_permission.dart';
 import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/mic_translation_tab.dart';
 import 'package:mvp/provider/mic_client_provider.dart';
+import 'package:mvp/provider/mic_permission_provider.dart';
 import 'package:mvp/provider/mic_result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/type.dart';
+
+/// AC-19: answers "granted" at once so the Start flow these tests were written
+/// for still reaches startMic once the permission gate sits in front of it.
+class _GrantedMicPermission implements MicPermissionPlatform {
+  const _GrantedMicPermission();
+
+  @override
+  Future<Object?> requestMicPermission() async => const {'granted': true};
+
+  @override
+  Future<void> openAppSettings() async {}
+}
 
 const String _timeoutText = 'Server is not responding. Please try again.';
 const String _failedText = 'create session failed';
@@ -245,7 +259,13 @@ void main() {
 
   group('MIC 탭', () {
     Widget hostFor(MicClient client, Widget child) => ProviderScope(
-      overrides: [micClientProvider.overrideWithValue(client)],
+      overrides: [
+        // AC-19
+        micPermissionProvider.overrideWithValue(
+          MicPermissionGate(const _GrantedMicPermission()),
+        ),
+        micClientProvider.overrideWithValue(client),
+      ],
       child: MaterialApp(home: Scaffold(body: child)),
     );
 

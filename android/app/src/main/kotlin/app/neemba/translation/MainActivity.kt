@@ -1,11 +1,14 @@
 package app.neemba.translation
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
@@ -17,10 +20,16 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val recordRequestCode = 101
     private val startTimeoutMs = 5000L
+    private val micPermissionRequestCode = 102
+    private var pendingMicPermission: MethodChannel.Result? = null
+    private val micPrefsName = "mic_permission"
+    private val micDeniedKey = "denied_before"
+    private var pendingMicBefore: Boolean = false
+    private var pendingMicDeniedBefore: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        // One dialog batch for everything the app needs up front. The result is
-        // not observed here: Dart only reads the status again at Start.
+        // One dialog batch for everything the app needs up front. Dart does not
+        // get the result; only a mic denial is recorded from it.
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
@@ -60,9 +69,118 @@ class MainActivity : FlutterActivity() {
                         val enabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
                         result.success(if (enabled) "granted" else "denied")
                     }
+                    "micPermissionRequest" -> requestMicPermission(result)
+                    "openAppSettings" -> openAppSettings(result)
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun requestMicPermission(result: MethodChannel.Result) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            writeMicDenied(false)
+            result.success(mapOf("granted" to true))
+            return
+        }
+        // Defensive: Start is disabled while a request is pending.
+        if (pendingMicPermission != null) {
+            result.success(null)
+            return
+        }
+        pendingMicPermission = result
+        // Both must be read before the dialog changes them.
+        pendingMicBefore = canAskMicAgain()
+        pendingMicDeniedBefore = readMicDenied()
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.RECORD_AUDIO),
+            micPermissionRequestCode,
+        )
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        // super delivers the result to plugin listeners.
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != micPermissionRequestCode && requestCode != recordRequestCode) return
+        // The startup batch may also carry POST_NOTIFICATIONS.
+        val micIndex = permissions.indexOf(Manifest.permission.RECORD_AUDIO)
+        val granted = grantResults.getOrNull(micIndex) == PackageManager.PERMISSION_GRANTED
+        if (requestCode == recordRequestCode) {
+            if (micIndex >= 0 && grantResults.isNotEmpty()) {
+                recordMicResult(granted, canAskMicAgain())
+            }
+            return
+        }
+        val canAskAgain = canAskMicAgain()
+        // Recorded even without a waiting reply: the facts still hold.
+        recordMicResult(granted, pendingMicBefore || canAskAgain)
+        val result = pendingMicPermission ?: return
+        pendingMicPermission = null
+        // Facts only: the policy lives in classifyMicPermissionReply (Dart).
+        result.success(
+            mapOf(
+                "granted" to granted,
+                "cancelled" to grantResults.isEmpty(),
+                "canAskAgain" to canAskAgain,
+                "canAskAgainBefore" to pendingMicBefore,
+                "deniedBefore" to pendingMicDeniedBefore,
+            ),
+        )
+    }
+
+    private fun canAskMicAgain(): Boolean =
+        ActivityCompat.shouldShowRequestPermissionRationale(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        )
+
+    // A rationale that was true is the only proof of a real denial: dismissing
+    // the first dialog also reports "not granted".
+    private fun recordMicResult(granted: Boolean, sawRationale: Boolean) {
+        if (granted) {
+            writeMicDenied(false)
+        } else if (sawRationale) {
+            writeMicDenied(true)
+        }
+    }
+
+    private fun readMicDenied(): Boolean =
+        try {
+            getSharedPreferences(micPrefsName, Context.MODE_PRIVATE)
+                .getBoolean(micDeniedKey, false)
+        } catch (e: Exception) {
+            false
+        }
+
+    private fun writeMicDenied(value: Boolean) {
+        try {
+            val editor = getSharedPreferences(micPrefsName, Context.MODE_PRIVATE).edit()
+            if (value) editor.putBoolean(micDeniedKey, true) else editor.remove(micDeniedKey)
+            editor.apply()
+        } catch (e: Exception) {
+            // Best effort: a lost record only falls back to the plain notice.
+        }
+    }
+
+    private fun openAppSettings(result: MethodChannel.Result) {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null),
+                ),
+            )
+        } catch (e: Exception) {
+            result.error("unavailable", e.message, null)
+            return
+        }
+        result.success(null)
     }
 
     private fun startListenService(type: String?, result: MethodChannel.Result) {

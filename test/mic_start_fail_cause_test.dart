@@ -16,13 +16,27 @@ import 'package:mvp/api_config.dart';
 import 'package:mvp/audio_capture_service.dart';
 import 'package:mvp/diagnostics.dart';
 import 'package:mvp/mic_client.dart';
+import 'package:mvp/mic_permission.dart';
 import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/mic_translation_tab.dart';
 import 'package:mvp/provider/mic_client_provider.dart';
+import 'package:mvp/provider/mic_permission_provider.dart';
 import 'package:mvp/provider/mic_result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/start_request.dart';
 import 'package:mvp/type.dart';
+
+/// AC-19: answers "granted" at once so the Start flow these tests were written
+/// for still reaches startMic once the permission gate sits in front of it.
+class _GrantedMicPermission implements MicPermissionPlatform {
+  const _GrantedMicPermission();
+
+  @override
+  Future<Object?> requestMicPermission() async => const {'granted': true};
+
+  @override
+  Future<void> openAppSettings() async {}
+}
 
 const String _offlineText =
     "You're offline. Check your internet connection and try again.";
@@ -142,7 +156,13 @@ void main() {
 
   group('MIC 탭 원인별 문구', () {
     Widget hostFor(MicClient client, Widget child) => ProviderScope(
-      overrides: [micClientProvider.overrideWithValue(client)],
+      overrides: [
+        // AC-19
+        micPermissionProvider.overrideWithValue(
+          MicPermissionGate(const _GrantedMicPermission()),
+        ),
+        micClientProvider.overrideWithValue(client),
+      ],
       child: MaterialApp(home: Scaffold(body: child)),
     );
 
