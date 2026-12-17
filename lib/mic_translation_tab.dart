@@ -186,6 +186,8 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                   onPressed: () => unawaited(micPermission.openAppSettings()),
                 )
                 : null,
+        // With an action a SnackBar persists by default; let it time out.
+        persist: false,
       ),
     );
   }

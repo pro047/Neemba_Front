@@ -40,6 +40,15 @@ const Map<String, Object?> _deniedForever = {
   'granted': false,
   'cancelled': false,
   'canAskAgain': false,
+  'deniedBefore': true,
+};
+// DESIGN §6 row 4: dialog closed with Back before ever denying.
+const Map<String, Object?> _backFromNever = {
+  'granted': false,
+  'cancelled': false,
+  'canAskAgain': false,
+  'canAskAgainBefore': false,
+  'deniedBefore': false,
 };
 const Map<String, Object?> _cancelled = {
   'granted': false,
@@ -566,5 +575,109 @@ void main() {
 
     expect(permission.requestCalls, 2);
     expect(micClient.startCalls, 0);
+  });
+
+  testWidgets('AC-25 뒤로 가기(한 번도 거부 안 함)면 US-1 안내, 설정 버튼 없음, 세션 0회', (
+    tester,
+  ) async {
+    permission.reply = _backFromNever;
+    final container = await mountTab(tester);
+
+    await tapStart(tester);
+
+    expect(find.text(_needed), findsOneWidget);
+    expect(find.text(_off), findsNothing);
+    expect(find.byType(SnackBarAction), findsNothing);
+    expect(permission.requestCalls, 1);
+    expect(micClient.startCalls, 0);
+    expect(audioCapture.startCaptureCalls, 0);
+    expect(flowStatus(container), ScreenState.waiting);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AC-26 뒤로 가기 뒤 다시 Start 하면 권한을 다시 묻고 설정 버튼은 끝내 없다', (
+    tester,
+  ) async {
+    permission.reply = _backFromNever;
+    await mountTab(tester);
+
+    await tapStart(tester);
+    expect(find.byType(SnackBarAction), findsNothing);
+
+    await tapStart(tester);
+
+    expect(permission.requestCalls, 2);
+    expect(micClient.startCalls, 0);
+    expect(audioCapture.startCaptureCalls, 0);
+    expect(find.byType(SnackBarAction), findsNothing);
+    expect(find.text(_off), findsNothing);
+    expect(permission.openSettingsCalls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AC-27 영구 거부 Settings 안내는 persist=false 이고 4초 뒤 사라진다', (
+    tester,
+  ) async {
+    permission.reply = _deniedForever;
+    await mountTab(tester);
+
+    await tapStart(tester);
+
+    expect(find.text(_off), findsOneWidget);
+    expect(find.widgetWithText(SnackBarAction, 'Settings'), findsOneWidget);
+    expect(tester.widget<SnackBar>(find.byType(SnackBar)).persist, isFalse);
+
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+
+    expect(find.text(_off), findsNothing);
+    expect(find.byType(SnackBarAction), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(permission.openSettingsCalls, 0);
+    expect(micClient.startCalls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (label, reply, message) in <(String, Map<String, Object?>, String)>[
+    ('한 번 거부', _deniedAskAgain, _needed),
+    ('영구 거부', _deniedForever, _off),
+  ]) {
+    testWidgets('AC-28 $label 안내는 3초엔 보이고 5초엔 사라진다', (tester) async {
+      permission.reply = reply;
+      await mountTab(tester);
+
+      await tapStart(tester);
+
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.text(message), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('AC-28 영구 거부 안내가 떠 있는 3초 시점에 Settings 를 누르면 앱 설정을 1회 연다', (
+    tester,
+  ) async {
+    permission.reply = _deniedForever;
+    await mountTab(tester);
+
+    await tapStart(tester);
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text(_off), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Settings'));
+    await tester.pumpAndSettle();
+
+    expect(permission.openSettingsCalls, 1);
+    expect(micClient.startCalls, 0);
+
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text(_off), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

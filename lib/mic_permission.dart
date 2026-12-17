@@ -7,6 +7,10 @@ import 'package:mvp/log.dart';
 const String kMicPermissionRequest = 'micPermissionRequest';
 const String kOpenAppSettings = 'openAppSettings';
 
+/// Reply keys (MainActivity.kt must use the same spelling).
+const String kReplyCanAskAgainBefore = 'canAskAgainBefore';
+const String kReplyDeniedBefore = 'deniedBefore';
+
 /// PRD US-1 / US-2 copy.
 const String kMicPermissionNeededMessage =
     'Microphone permission is needed to start translation.';
@@ -17,17 +21,25 @@ const String kMicPermissionSettingsAction = 'Settings';
 enum MicPermissionStatus { granted, denied, permanentlyDenied }
 
 /// Native reply shape (facts only, no policy):
-///   {'granted': bool, 'cancelled': bool, 'canAskAgain': bool}
+///   {'granted': bool, 'cancelled': bool, 'canAskAgain': bool,
+///    'canAskAgainBefore': bool, 'deniedBefore': bool}
+/// canAskAgain is the rationale after the request, canAskAgainBefore right
+/// before it; deniedBefore is the stored record read before the request.
 /// Rules, first match wins:
 ///   1. reply is a Map and reply['granted'] == true          → granted
 ///   2. reply is a Map and reply['cancelled'] == true        → denied
-///   3. reply is a Map and reply['canAskAgain'] == false     → permanentlyDenied
+///   3. reply is a Map, reply['canAskAgain'] == false and
+///      (reply['canAskAgainBefore'] == true or
+///       reply['deniedBefore'] == true)                      → permanentlyDenied
 ///   4. anything else                                        → denied
 MicPermissionStatus classifyMicPermissionReply(Object? reply) {
   if (reply is! Map) return MicPermissionStatus.denied;
   if (reply['granted'] == true) return MicPermissionStatus.granted;
   if (reply['cancelled'] == true) return MicPermissionStatus.denied;
-  if (reply['canAskAgain'] == false) {
+  // canAskAgain alone is also false when the first dialog is just dismissed.
+  if (reply['canAskAgain'] == false &&
+      (reply[kReplyCanAskAgainBefore] == true ||
+          reply[kReplyDeniedBefore] == true)) {
     return MicPermissionStatus.permanentlyDenied;
   }
   return MicPermissionStatus.denied;
@@ -109,6 +121,8 @@ class MicPermissionGate {
         'result': status.name,
         'cancelled': facts?['cancelled'],
         'canAskAgain': facts?['canAskAgain'],
+        'canAskAgainBefore': facts?[kReplyCanAskAgainBefore],
+        'deniedBefore': facts?[kReplyDeniedBefore],
       });
     }
     return status;

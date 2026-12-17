@@ -60,7 +60,12 @@ void main() {
       ),
       (
         'denied, cannot ask again',
-        {'granted': false, 'cancelled': false, 'canAskAgain': false},
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'deniedBefore': true,
+        },
         MicPermissionStatus.permanentlyDenied,
       ),
       ('granted false only', {'granted': false}, MicPermissionStatus.denied),
@@ -80,8 +85,8 @@ void main() {
         MicPermissionStatus.denied,
       ),
       (
-        'cancelled missing, canAskAgain false → permanentlyDenied (rule 3)',
-        {'granted': false, 'canAskAgain': false},
+        'cancelled missing, canAskAgain false, denied before → permanentlyDenied',
+        {'granted': false, 'canAskAgain': false, 'deniedBefore': true},
         MicPermissionStatus.permanentlyDenied,
       ),
       (
@@ -100,6 +105,7 @@ void main() {
           'granted': false,
           'cancelled': false,
           'canAskAgain': false,
+          'deniedBefore': true,
         },
         MicPermissionStatus.permanentlyDenied,
       ),
@@ -158,7 +164,12 @@ void main() {
         MicPermissionStatus.denied,
       ),
       (
-        {'granted': false, 'cancelled': false, 'canAskAgain': false},
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'deniedBefore': true,
+        },
         MicPermissionStatus.permanentlyDenied,
       ),
     ]) {
@@ -273,7 +284,12 @@ void main() {
     test('AC-4 채널 응답이 Gate 를 거치면 AC-1 규칙대로 분류된다', () async {
       messenger.setMockMethodCallHandler(_listenChannel, (call) async {
         methods.add(call.method);
-        return {'granted': false, 'cancelled': false, 'canAskAgain': false};
+        return {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'deniedBefore': true,
+        };
       });
 
       final status = await MicPermissionGate(
@@ -350,7 +366,12 @@ void main() {
     test('AC-5 영구 거부(canAskAgain=false) → result=permanentlyDenied', () async {
       final gate = MicPermissionGate(
         _FakePlatform(
-          reply: {'granted': false, 'cancelled': false, 'canAskAgain': false},
+          reply: {
+            'granted': false,
+            'cancelled': false,
+            'canAskAgain': false,
+            'deniedBefore': true,
+          },
         ),
       );
       expect(await gate.ensure(), MicPermissionStatus.permanentlyDenied);
@@ -405,5 +426,352 @@ void main() {
       expect(lines, hasLength(1));
       expect(lines.single, contains(' result=denied'));
     });
+  });
+
+  // mic-permission-cancel: DESIGN §6 table rows, named by row number.
+  const Map<String, Object?> row4BackFromNever = {
+    'granted': false,
+    'cancelled': false,
+    'canAskAgain': false,
+    'canAskAgainBefore': false,
+    'deniedBefore': false,
+  };
+  const Map<String, Object?> row6FixedThenStart = {
+    'granted': false,
+    'cancelled': false,
+    'canAskAgain': false,
+    'canAskAgainBefore': false,
+    'deniedBefore': true,
+  };
+
+  group('classifyMicPermissionReply (before facts)', () {
+    // AC-21: DESIGN §6, all 9 rows. '*' cells are filled with the value most
+    // likely to break the rule order.
+    final rows = <(String, Object?, MicPermissionStatus)>[
+      (
+        'row1 granted wins over everything',
+        {
+          'granted': true,
+          'cancelled': true,
+          'canAskAgain': false,
+          'canAskAgainBefore': true,
+          'deniedBefore': true,
+        },
+        MicPermissionStatus.granted,
+      ),
+      (
+        'row2 empty result stays denied even with a record (FR-5)',
+        {
+          'granted': false,
+          'cancelled': true,
+          'canAskAgain': false,
+          'canAskAgainBefore': true,
+          'deniedBefore': true,
+        },
+        MicPermissionStatus.denied,
+      ),
+      (
+        'row3 first denial (can ask again)',
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': true,
+          'canAskAgainBefore': true,
+          'deniedBefore': true,
+        },
+        MicPermissionStatus.denied,
+      ),
+      (
+        'row4 back from never-denied is denied (defect 1)',
+        row4BackFromNever,
+        MicPermissionStatus.denied,
+      ),
+      (
+        'row5 second denial',
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'canAskAgainBefore': true,
+          'deniedBefore': false,
+        },
+        MicPermissionStatus.permanentlyDenied,
+      ),
+      (
+        'row6 Start in do-not-ask-again state',
+        row6FixedThenStart,
+        MicPermissionStatus.permanentlyDenied,
+      ),
+      (
+        'row7 before keys missing → denied',
+        {'granted': false, 'cancelled': false, 'canAskAgain': false},
+        MicPermissionStatus.denied,
+      ),
+      (
+        'row8 before keys as strings are a wrong type → denied',
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'canAskAgainBefore': 'true',
+          'deniedBefore': 'true',
+        },
+        MicPermissionStatus.denied,
+      ),
+      (
+        'row9 record but can ask again → denied',
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': true,
+          'canAskAgainBefore': false,
+          'deniedBefore': true,
+        },
+        MicPermissionStatus.denied,
+      ),
+      // Boundaries beyond the table, derived from DESIGN §2.3.
+      (
+        'boundary: canAskAgainBefore true alone (deniedBefore missing)',
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'canAskAgainBefore': true,
+        },
+        MicPermissionStatus.permanentlyDenied,
+      ),
+      (
+        'boundary: deniedBefore true, canAskAgain missing → denied',
+        {'granted': false, 'cancelled': false, 'deniedBefore': true},
+        MicPermissionStatus.denied,
+      ),
+      (
+        'boundary: both before true, canAskAgain as string → denied',
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': 'false',
+          'canAskAgainBefore': true,
+          'deniedBefore': true,
+        },
+        MicPermissionStatus.denied,
+      ),
+      (
+        'boundary: deniedBefore null, canAskAgainBefore false → denied',
+        {
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'canAskAgainBefore': false,
+          'deniedBefore': null,
+        },
+        MicPermissionStatus.denied,
+      ),
+      (
+        'boundary: codec-shaped Map row4 → denied',
+        <Object?, Object?>{
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'canAskAgainBefore': false,
+          'deniedBefore': false,
+        },
+        MicPermissionStatus.denied,
+      ),
+      (
+        'boundary: codec-shaped Map row6 → permanentlyDenied',
+        <Object?, Object?>{
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          'canAskAgainBefore': false,
+          'deniedBefore': true,
+        },
+        MicPermissionStatus.permanentlyDenied,
+      ),
+    ];
+
+    for (final (name, reply, expected) in rows) {
+      test('AC-21 $name → ${expected.name}', () {
+        expect(classifyMicPermissionReply(reply), expected);
+      });
+    }
+
+    // AC-22
+    test('AC-22 reply key constants are spelled as the native side sends', () {
+      expect(kReplyCanAskAgainBefore, 'canAskAgainBefore');
+      expect(kReplyDeniedBefore, 'deniedBefore');
+    });
+
+    test('AC-22 row4 built from the constants is denied', () {
+      expect(
+        classifyMicPermissionReply({
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          kReplyCanAskAgainBefore: false,
+          kReplyDeniedBefore: false,
+        }),
+        MicPermissionStatus.denied,
+      );
+      expect(
+        classifyMicPermissionReply({
+          'granted': false,
+          'cancelled': false,
+          'canAskAgain': false,
+          kReplyCanAskAgainBefore: false,
+          kReplyDeniedBefore: true,
+        }),
+        MicPermissionStatus.permanentlyDenied,
+      );
+    });
+  });
+
+  group('mic.permission 진단 (before facts)', () {
+    late Directory dir;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('mic_permission_cancel');
+      installDiagnostics(Diagnostics(directory: dir));
+    });
+
+    tearDown(() async {
+      resetDiagnostics();
+      await dir.delete(recursive: true);
+    });
+
+    Future<List<String>> permissionLines() async {
+      final all = await diagnostics!.readAll();
+      return all
+          .split('\n')
+          .where((l) => l.contains(' mic.permission '))
+          .toList();
+    }
+
+    // AC-23
+    test('AC-23 뒤로 가기(6절 4행) → denied, 진단에 before 값 둘 다 false', () async {
+      final platform = _FakePlatform(reply: row4BackFromNever);
+      expect(
+        await MicPermissionGate(platform).ensure(),
+        MicPermissionStatus.denied,
+      );
+      expect(platform.requestCalls, 1);
+
+      final lines = await permissionLines();
+      expect(lines, hasLength(1));
+      expect(lines.single, contains(' result=denied'));
+      expect(lines.single, contains(' cancelled=false'));
+      expect(lines.single, contains(' canAskAgain=false'));
+      expect(lines.single, contains(' canAskAgainBefore=false'));
+      expect(lines.single, contains(' deniedBefore=false'));
+    });
+
+    test('AC-23 영구 거부(6절 6행) → permanentlyDenied, deniedBefore=true', () async {
+      final gate = MicPermissionGate(_FakePlatform(reply: row6FixedThenStart));
+      expect(await gate.ensure(), MicPermissionStatus.permanentlyDenied);
+
+      final lines = await permissionLines();
+      expect(lines, hasLength(1));
+      expect(lines.single, contains(' result=permanentlyDenied'));
+      expect(lines.single, contains(' canAskAgainBefore=false'));
+      expect(lines.single, contains(' deniedBefore=true'));
+    });
+
+    test('AC-23 두 번째 거부(6절 5행) → canAskAgainBefore=true 가 진단에 남는다', () async {
+      final gate = MicPermissionGate(
+        _FakePlatform(
+          reply: {
+            'granted': false,
+            'cancelled': false,
+            'canAskAgain': false,
+            'canAskAgainBefore': true,
+            'deniedBefore': false,
+          },
+        ),
+      );
+      expect(await gate.ensure(), MicPermissionStatus.permanentlyDenied);
+
+      final lines = await permissionLines();
+      expect(lines, hasLength(1));
+      expect(lines.single, contains(' result=permanentlyDenied'));
+      expect(lines.single, contains(' canAskAgainBefore=true'));
+      expect(lines.single, contains(' deniedBefore=false'));
+    });
+
+    test('AC-23 Map 이 아닌 응답 → before 값 둘 다 <null>', () async {
+      final gate = MicPermissionGate(_FakePlatform(reply: 'garbage'));
+      expect(await gate.ensure(), MicPermissionStatus.denied);
+
+      final lines = await permissionLines();
+      expect(lines, hasLength(1));
+      expect(lines.single, contains(' result=denied'));
+      expect(lines.single, contains(' canAskAgainBefore=<null>'));
+      expect(lines.single, contains(' deniedBefore=<null>'));
+    });
+
+    test('AC-23 before 키가 없는 Map → before 값 둘 다 <null>, denied', () async {
+      final gate = MicPermissionGate(
+        _FakePlatform(
+          reply: {'granted': false, 'cancelled': false, 'canAskAgain': false},
+        ),
+      );
+      expect(await gate.ensure(), MicPermissionStatus.denied);
+
+      final lines = await permissionLines();
+      expect(lines, hasLength(1));
+      expect(lines.single, contains(' result=denied'));
+      expect(lines.single, contains(' canAskAgainBefore=<null>'));
+      expect(lines.single, contains(' deniedBefore=<null>'));
+    });
+
+    test('AC-23 허용이면 before 키가 있어도 mic.permission 0줄', () async {
+      final gate = MicPermissionGate(
+        _FakePlatform(
+          reply: {
+            'granted': true,
+            'cancelled': false,
+            'canAskAgain': false,
+            'canAskAgainBefore': true,
+            'deniedBefore': true,
+          },
+        ),
+      );
+      expect(await gate.ensure(), MicPermissionStatus.granted);
+      expect(await permissionLines(), isEmpty);
+    });
+  });
+
+  group('MethodChannelMicPermissionPlatform (before facts)', () {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    tearDown(() {
+      messenger.setMockMethodCallHandler(_listenChannel, null);
+    });
+
+    // AC-24
+    for (final (label, reply, expected) in <(String, Object?, MicPermissionStatus)>[
+      ('6절 4행 (뒤로 가기)', row4BackFromNever, MicPermissionStatus.denied),
+      (
+        '6절 6행 (다시 묻지 않기)',
+        row6FixedThenStart,
+        MicPermissionStatus.permanentlyDenied,
+      ),
+    ]) {
+      test('AC-24 채널 응답 $label → ${expected.name}', () async {
+        final methods = <String>[];
+        messenger.setMockMethodCallHandler(_listenChannel, (call) async {
+          methods.add(call.method);
+          return reply;
+        });
+
+        final status = await MicPermissionGate(
+          const MethodChannelMicPermissionPlatform(),
+        ).ensure();
+
+        expect(status, expected);
+        expect(methods, ['micPermissionRequest']);
+      });
+    }
   });
 }
