@@ -6,6 +6,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:mvp/api_config.dart';
+import 'package:mvp/diagnostics.dart';
 import 'package:mvp/log.dart';
 
 class _ServerSpeechRequest {
@@ -120,6 +121,9 @@ class MicServerTtsService {
       if (!_isPlaybackCurrent(generation)) {
         return false;
       }
+      if (response.usedFallback) {
+        _recordFallback(language, fallbackLanguage, via: 'tap');
+      }
       await _playBytes(response.audioBytes, generation: generation);
       return response.usedFallback;
     } finally {
@@ -149,8 +153,10 @@ class MicServerTtsService {
             continue;
           }
           if (response.usedFallback) {
-            logD(
-              'mic server tts fallback: requested=${request.language} fallback=${request.fallbackLanguage}',
+            _recordFallback(
+              request.language,
+              request.fallbackLanguage,
+              via: 'auto',
             );
           }
           await _playBytes(response.audioBytes, generation: generation);
@@ -162,6 +168,15 @@ class MicServerTtsService {
       _isRunning = false;
       _speakingIndex.value = null;
     }
+  }
+
+  /// The server spoke [fallback] instead of [requested]. Recorded, not just
+  /// logged: logD is stripped from release builds, and how often this happens
+  /// on listeners' devices is the open question (url-server-tts D:171 = no
+  /// on-screen notice for auto-read, so this record is the only trace).
+  void _recordFallback(String requested, String fallback, {required String via}) {
+    logD('mic server tts fallback: requested=$requested fallback=$fallback via=$via');
+    diag('tts.fallback', {'requested': requested, 'fallback': fallback, 'via': via});
   }
 
   Future<_SynthesizeResponse> _synthesize(

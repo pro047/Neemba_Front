@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:mvp/api_config.dart';
 import 'package:mvp/mic_server_tts_service.dart';
+import 'package:mvp/diagnostics.dart';
 
 /// Holds the synthesize response until the test releases it, which is how the
 /// window between "request sent" and "audio in hand" is made controllable.
@@ -213,6 +215,60 @@ void main() {
       expect(service.currentSpeakingIndex, isNull);
     });
   });
+
+  group('tts.fallback diag', () {
+    late Directory dir;
+    late _FakePlayer player;
+    late MicServerTtsService service;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('mic_server_tts_fallback');
+      installDiagnostics(Diagnostics(directory: dir));
+      player = _FakePlayer();
+      service = MicServerTtsService(
+        ApiConfig.local(),
+        httpClient: _FallbackClient(),
+        player: player,
+      );
+    });
+
+    tearDown(() async {
+      resetDiagnostics();
+      await dir.delete(recursive: true);
+    });
+
+    test('자동 읽기에서 서버가 대체 합성하면 via=auto 로 한 줄 남긴다', () async {
+      await service.enqueue('Habari', language: 'sw-KE');
+      await _turns();
+
+      final lines = (await diagnostics!.readAll())
+          .split('\n')
+          .where((l) => l.contains('tts.fallback'))
+          .toList();
+      expect(lines, hasLength(1));
+      expect(lines.single, contains('requested=sw-KE'));
+      expect(lines.single, contains('fallback=en-US'));
+      expect(lines.single, contains('via=auto'));
+
+      player.complete.add(null);
+      await _turns();
+    });
+
+    test('줄 탭 재생에서 서버가 대체 합성하면 via=tap 으로 한 줄 남긴다', () async {
+      final done = service.speakAt(0, 'Habari', language: 'sw-KE');
+      await _turns();
+      player.complete.add(null);
+      expect(await done, isTrue);
+
+      final lines = (await diagnostics!.readAll())
+          .split('\n')
+          .where((l) => l.contains('tts.fallback'))
+          .toList();
+      expect(lines, hasLength(1));
+      expect(lines.single, contains('requested=sw-KE'));
+      expect(lines.single, contains('via=tap'));
+    });
+  });
 }
 
 /// A few event-loop turns: enough for the held response, the decode and the
@@ -220,6 +276,23 @@ void main() {
 Future<void> _turns() async {
   for (var i = 0; i < 5; i++) {
     await Future<void>.delayed(Duration.zero);
+  }
+}
+
+
+/// Answers every synthesize at once, as a server that fell back to English.
+class _FallbackClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final body = jsonEncode({
+      'audioContent': base64Encode(const [1, 2, 3]),
+      'usedFallback': true,
+    });
+    return http.StreamedResponse(
+      Stream.value(utf8.encode(body)),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
   }
 }
 
