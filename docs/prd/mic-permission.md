@@ -72,3 +72,8 @@
 ## 9. 결정 필요
 - US-1·US-2 의 영어 문구(`Microphone permission is needed to start translation.`, `Microphone permission is off. Allow it in Settings.`, `Settings`)로 확정할까? — 아니오면 설계 단계에서 문구를 다시 정한다
 - 권한 거부로 Start 가 멈춘 것을 diag 에 기록할까? — 아니오면 실기기 확인은 logcat 과 화면 캡처로만 한다
+
+## 10. 승인된 결정 (설계 게이트, 사용자 답 2026-12-16 — 바꾸려면 사람 승인 필요)
+- 권한 안내 문구는 `Microphone permission is needed to start translation.` / `Microphone permission is off. Allow it in Settings.` / 버튼 `Settings` 로 확정한다. — 설계 D:274 예
+- 권한이 없어 Start 가 멈춘 것을 diag 에 `mic.permission result=… cancelled=… canAskAgain=…` 한 줄로 기록한다. — 설계 D:275 예
+- 권한 창이 결과 없이 닫혀 Android 가 빈 결과(요청 취소)를 돌려주면 '한 번 거부'로 보고 설정 버튼 없는 안내(`Microphone permission is needed to start translation.`)를 띄운다. — 설계 D:276 예
