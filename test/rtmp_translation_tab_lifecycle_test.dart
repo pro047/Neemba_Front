@@ -6,10 +6,10 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:mvp/api_config.dart';
 import 'package:mvp/link_status.dart';
 import 'package:mvp/listen_service.dart';
+import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/provider/listen_service_provider.dart';
 import 'package:mvp/provider/rest_client_provider.dart';
 import 'package:mvp/provider/screen_awake_provider.dart';
@@ -18,7 +18,6 @@ import 'package:mvp/provider/ws_client_provider.dart';
 import 'package:mvp/rest_client.dart';
 import 'package:mvp/rtmp_translation_tab.dart';
 import 'package:mvp/screen_awake.dart';
-import 'package:mvp/tts_service.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
 
@@ -213,7 +212,7 @@ void main() {
   late _FakeWsClient wsClient;
   late _RecordingPlatform platform;
   late ScreenAwakeController screenAwake;
-  late TextToSpeechService tts;
+  late MicServerTtsService tts;
   late _FakeListenPlatform listenPlatform;
   late ListenServiceController listenService;
 
@@ -225,6 +224,15 @@ void main() {
           const MethodChannel('flutter_tts'),
           (call) async => null,
         );
+    // MicServerTtsService builds a real AudioPlayer, whose constructor talks to
+    // these channels. Unmocked, the error lands after the body ends.
+    for (final name in const [
+      'xyz.luan/audioplayers.global',
+      'xyz.luan/audioplayers',
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(MethodChannel(name), (call) async => null);
+    }
   });
 
   setUp(() {
@@ -232,7 +240,7 @@ void main() {
     wsClient = _FakeWsClient();
     platform = _RecordingPlatform();
     screenAwake = ScreenAwakeController(platform);
-    tts = TextToSpeechService(FlutterTts());
+    tts = MicServerTtsService(ApiConfig.local());
     listenPlatform = _FakeListenPlatform();
     listenService = ListenServiceController(listenPlatform);
   });

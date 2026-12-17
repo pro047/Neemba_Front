@@ -19,14 +19,14 @@ import 'package:mvp/rest_client.dart';
 import 'package:mvp/screen_awake.dart';
 import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
-import 'package:mvp/tts_service.dart';
+import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
 
 class RtmpTranslationTab extends ConsumerStatefulWidget {
   static const Key subtitleBoxKey = Key('rtmp-subtitle-box');
 
-  final TextToSpeechService service;
+  final MicServerTtsService service;
   const RtmpTranslationTab({super.key, required this.service});
 
   @override
@@ -39,7 +39,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   static const String _awakeOwner = 'rtmp';
   String sourceLangCode = 'ko-KR',
       targetLangCode = englishTargetLanguage.translationCode;
-  late final TextToSpeechService textToSpeechService;
+  late final MicServerTtsService textToSpeechService;
   // Cached in initState so teardown never needs `ref` after dispose.
   late final WsClient wsClient;
   late final RestClient restClient;
@@ -64,6 +64,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   @override
   void initState() {
     textToSpeechService = widget.service;
+    textToSpeechService.speakingIndexListenable.addListener(
+      _onSpeakingIndexChanged,
+    );
     wsClient = ref.read(rtmpWsClientProvider);
     restClient = ref.read(restClientProvider);
     screenFlowController = ref.read(rtmpScreenFlowProvider.notifier);
@@ -121,8 +124,19 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     }
   }
 
+  void _onSpeakingIndexChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
   @override
   void dispose() {
+    textToSpeechService.speakingIndexListenable.removeListener(
+      _onSpeakingIndexChanged,
+    );
+    // Uses the instance cached in initState (never `ref`). The service stays
+    // usable for the next mount; only the provider's onDispose closes it.
+    unawaited(textToSpeechService.stop());
     WidgetsBinding.instance.removeObserver(this);
     // Idempotent: a State that never held the screen awake releases nothing.
     screenAwake.release(_awakeOwner);
@@ -345,16 +359,23 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     }
     logD(text);
     texts.add(text);
-    textToSpeechService.enqueue(text, language: _targetLanguage.ttsLocale);
+    unawaited(
+      textToSpeechService.enqueue(text, language: _targetLanguage.ttsLocale),
+    );
     setState(() {});
   }
 
   void handleTap(int index) async {
-    final usedFallback = await textToSpeechService.speakAt(
-      index,
-      texts[index],
-      language: _targetLanguage.ttsLocale,
-    );
+    var usedFallback = false;
+    try {
+      usedFallback = await textToSpeechService.speakAt(
+        index,
+        texts[index],
+        language: _targetLanguage.ttsLocale,
+      );
+    } catch (error) {
+      logD('rtmp server tts tap failed: $error');
+    }
     if (usedFallback && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

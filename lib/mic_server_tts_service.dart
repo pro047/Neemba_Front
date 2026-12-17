@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:mvp/api_config.dart';
+import 'package:mvp/diagnostics.dart';
 import 'package:mvp/log.dart';
 
 class _ServerSpeechRequest {
@@ -45,11 +46,14 @@ class MicServerTtsService {
 
   bool _closed = false;
   bool _isRunning = false;
-  int? _currentText;
+  // Not disposed in dispose(): the drain-loop finally can still write after
+  // dispose, and a disposed notifier asserts on notify.
+  final ValueNotifier<int?> _speakingIndex = ValueNotifier<int?>(null);
   int _playbackGeneration = 0;
   Completer<void>? _playbackInterrupted;
 
-  int? get currentSpeakingIndex => _currentText;
+  ValueListenable<int?> get speakingIndexListenable => _speakingIndex;
+  int? get currentSpeakingIndex => _speakingIndex.value;
 
   int _beginPlaybackGeneration() {
     _interruptPlayback();
@@ -97,16 +101,16 @@ class MicServerTtsService {
     required String language,
     String fallbackLanguage = 'en-US',
   }) async {
-    if (_currentText == index) {
+    if (_speakingIndex.value == index) {
       await stop();
-      _currentText = null;
+      _speakingIndex.value = null;
       return false;
     }
 
     _queue.clear();
     final generation = _beginPlaybackGeneration();
     await _player.stop();
-    _currentText = index;
+    _speakingIndex.value = index;
 
     try {
       final response = await _synthesize(
@@ -117,11 +121,14 @@ class MicServerTtsService {
       if (!_isPlaybackCurrent(generation)) {
         return false;
       }
+      if (response.usedFallback) {
+        _recordFallback(language, fallbackLanguage, via: 'tap');
+      }
       await _playBytes(response.audioBytes, generation: generation);
       return response.usedFallback;
     } finally {
       if (_isPlaybackCurrent(generation)) {
-        _currentText = null;
+        _speakingIndex.value = null;
       }
     }
   }
@@ -146,8 +153,10 @@ class MicServerTtsService {
             continue;
           }
           if (response.usedFallback) {
-            logD(
-              'mic server tts fallback: requested=${request.language} fallback=${request.fallbackLanguage}',
+            _recordFallback(
+              request.language,
+              request.fallbackLanguage,
+              via: 'auto',
             );
           }
           await _playBytes(response.audioBytes, generation: generation);
@@ -157,8 +166,17 @@ class MicServerTtsService {
       }
     } finally {
       _isRunning = false;
-      _currentText = null;
+      _speakingIndex.value = null;
     }
+  }
+
+  /// The server spoke [fallback] instead of [requested]. Recorded, not just
+  /// logged: logD is stripped from release builds, and how often this happens
+  /// on listeners' devices is the open question (url-server-tts D:171 = no
+  /// on-screen notice for auto-read, so this record is the only trace).
+  void _recordFallback(String requested, String fallback, {required String via}) {
+    logD('mic server tts fallback: requested=$requested fallback=$fallback via=$via');
+    diag('tts.fallback', {'requested': requested, 'fallback': fallback, 'via': via});
   }
 
   Future<_SynthesizeResponse> _synthesize(
@@ -221,7 +239,10 @@ class MicServerTtsService {
         onTimeout: () => throw TimeoutException('mic server tts playback timeout'),
       );
     } finally {
-      await completionSubscription.cancel();
+      // Not awaited: cancel() may return an already-completed future owned by
+      // the root zone, which would delay this method's return by real
+      // microtask turns outside a FakeAsync test clock.
+      unawaited(completionSubscription.cancel());
     }
   }
 
@@ -236,7 +257,7 @@ class MicServerTtsService {
   /// so that playback would have had nothing left to interrupt it.
   Future<void> stop() async {
     _queue.clear();
-    _currentText = null;
+    _speakingIndex.value = null;
     _interruptPlayback();
     _playbackGeneration += 1;
     await _player.stop();
