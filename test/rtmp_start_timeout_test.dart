@@ -8,17 +8,16 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mvp/api_config.dart';
+import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/provider/rest_client_provider.dart';
 import 'package:mvp/provider/result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/rest_client.dart';
 import 'package:mvp/rtmp_translation_tab.dart';
 import 'package:mvp/start_request.dart';
-import 'package:mvp/tts_service.dart';
 import 'package:mvp/type.dart';
 
 const String _timeoutText = 'Server is not responding. Please try again.';
@@ -90,6 +89,15 @@ void main() {
           const MethodChannel('flutter_tts'),
           (call) async => null,
         );
+    // MicServerTtsService builds a real AudioPlayer, whose constructor talks to
+    // these channels. Unmocked, the error lands after the body ends.
+    for (final name in const [
+      'xyz.luan/audioplayers.global',
+      'xyz.luan/audioplayers',
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(MethodChannel(name), (call) async => null);
+    }
   });
 
   setUp(() {
@@ -326,10 +334,10 @@ void main() {
   });
 
   group('URL 탭', () {
-    late TextToSpeechService tts;
+    late MicServerTtsService tts;
 
     setUp(() {
-      tts = TextToSpeechService(FlutterTts());
+      tts = MicServerTtsService(ApiConfig.local());
     });
 
     Widget hostFor(RestClient client, Widget child) => ProviderScope(

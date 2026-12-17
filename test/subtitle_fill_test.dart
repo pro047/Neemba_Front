@@ -4,7 +4,6 @@ import 'package:flutter_audio_capture/flutter_audio_capture.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:mvp/api_config.dart';
 import 'package:mvp/audio_capture_service.dart';
 import 'package:mvp/mic_server_tts_service.dart';
@@ -12,7 +11,6 @@ import 'package:mvp/mic_translation_tab.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/rtmp_translation_tab.dart';
 import 'package:mvp/subtitle_list_view.dart';
-import 'package:mvp/tts_service.dart';
 
 /// One tab under test: how to build it, where its subtitle box is, and which
 /// screen-flow provider puts it on the in-session screen.
@@ -54,7 +52,7 @@ void main() {
 
   final rtmp = _TabCase(
     'URL',
-    () => RtmpTranslationTab(service: TextToSpeechService(FlutterTts())),
+    () => RtmpTranslationTab(service: MicServerTtsService(ApiConfig.local())),
     RtmpTranslationTab,
     RtmpTranslationTab.subtitleBoxKey,
     rtmpScreenFlowProvider,

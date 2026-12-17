@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:mvp/api_config.dart';
 import 'package:mvp/log.dart';
@@ -45,11 +45,14 @@ class MicServerTtsService {
 
   bool _closed = false;
   bool _isRunning = false;
-  int? _currentText;
+  // Not disposed in dispose(): the drain-loop finally can still write after
+  // dispose, and a disposed notifier asserts on notify.
+  final ValueNotifier<int?> _speakingIndex = ValueNotifier<int?>(null);
   int _playbackGeneration = 0;
   Completer<void>? _playbackInterrupted;
 
-  int? get currentSpeakingIndex => _currentText;
+  ValueListenable<int?> get speakingIndexListenable => _speakingIndex;
+  int? get currentSpeakingIndex => _speakingIndex.value;
 
   int _beginPlaybackGeneration() {
     _interruptPlayback();
@@ -97,16 +100,16 @@ class MicServerTtsService {
     required String language,
     String fallbackLanguage = 'en-US',
   }) async {
-    if (_currentText == index) {
+    if (_speakingIndex.value == index) {
       await stop();
-      _currentText = null;
+      _speakingIndex.value = null;
       return false;
     }
 
     _queue.clear();
     final generation = _beginPlaybackGeneration();
     await _player.stop();
-    _currentText = index;
+    _speakingIndex.value = index;
 
     try {
       final response = await _synthesize(
@@ -121,7 +124,7 @@ class MicServerTtsService {
       return response.usedFallback;
     } finally {
       if (_isPlaybackCurrent(generation)) {
-        _currentText = null;
+        _speakingIndex.value = null;
       }
     }
   }
@@ -157,7 +160,7 @@ class MicServerTtsService {
       }
     } finally {
       _isRunning = false;
-      _currentText = null;
+      _speakingIndex.value = null;
     }
   }
 
@@ -221,7 +224,10 @@ class MicServerTtsService {
         onTimeout: () => throw TimeoutException('mic server tts playback timeout'),
       );
     } finally {
-      await completionSubscription.cancel();
+      // Not awaited: cancel() may return an already-completed future owned by
+      // the root zone, which would delay this method's return by real
+      // microtask turns outside a FakeAsync test clock.
+      unawaited(completionSubscription.cancel());
     }
   }
 
@@ -236,7 +242,7 @@ class MicServerTtsService {
   /// so that playback would have had nothing left to interrupt it.
   Future<void> stop() async {
     _queue.clear();
-    _currentText = null;
+    _speakingIndex.value = null;
     _interruptPlayback();
     _playbackGeneration += 1;
     await _player.stop();

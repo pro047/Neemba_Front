@@ -6,14 +6,13 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:mvp/api_config.dart';
+import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/provider/rest_client_provider.dart';
 import 'package:mvp/provider/result_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/rest_client.dart';
 import 'package:mvp/rtmp_translation_tab.dart';
-import 'package:mvp/tts_service.dart';
 import 'package:mvp/type.dart';
 
 /// The URL tab repeats the MIC tab's teardown shape, so it repeats its risk:
@@ -53,7 +52,7 @@ class _FakeRestClient extends RestClient {
 
 void main() {
   late _FakeRestClient restClient;
-  late TextToSpeechService tts;
+  late MicServerTtsService tts;
 
   setUpAll(() {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -67,11 +66,20 @@ void main() {
           const MethodChannel('flutter_tts'),
           (call) async => null,
         );
+    // MicServerTtsService builds a real AudioPlayer, whose constructor talks to
+    // these channels. Unmocked, the error lands after the body ends.
+    for (final name in const [
+      'xyz.luan/audioplayers.global',
+      'xyz.luan/audioplayers',
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(MethodChannel(name), (call) async => null);
+    }
   });
 
   setUp(() {
     restClient = _FakeRestClient(ApiConfig.local());
-    tts = TextToSpeechService(FlutterTts());
+    tts = MicServerTtsService(ApiConfig.local());
   });
 
   Widget hostFor(Widget child) => ProviderScope(

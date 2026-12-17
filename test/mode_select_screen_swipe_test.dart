@@ -19,6 +19,15 @@ void main() {
           const MethodChannel('flutter_tts'),
           (call) async => null,
         );
+    // MicServerTtsService builds a real AudioPlayer, whose constructor talks to
+    // these channels. Unmocked, the error lands after the body ends.
+    for (final name in const [
+      'xyz.luan/audioplayers.global',
+      'xyz.luan/audioplayers',
+    ]) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(MethodChannel(name), (call) async => null);
+    }
   });
 
   Future<void> mountScreen(WidgetTester tester) async {
