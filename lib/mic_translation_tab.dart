@@ -468,6 +468,9 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                         ? null
                         : () async {
                           StartSessionResponse? session;
+                          // Pinned before any await: the dropdown stays live
+                          // while the permission prompt and POST run.
+                          final targetLang = targetLangCode;
 
                           try {
                             _setStartingMic(true);
@@ -498,7 +501,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                               // outlive the widget when the tab is swiped.
                               micResultController,
                               sourceLang: sourceLangCode,
-                              targetLang: targetLangCode,
+                              targetLang: targetLang,
                             );
 
                             if (!mounted) {
@@ -568,7 +571,10 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
 
                             await wsClient.connectWithRetry(
                               sessionId: session.sessionId,
-                              webSocketUrl: session.webSocketUrl,
+                              webSocketUrl: wsUrlWithLang(
+                                session.webSocketUrl,
+                                targetLang,
+                              ),
                               onText: onText,
                               maxRetries: kWsMaxRetriesMic,
                               onReconnectAttempt: (_) => _applyLinkEvent(
