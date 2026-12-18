@@ -10,6 +10,14 @@ const String kOpenAppSettings = 'openAppSettings';
 /// Reply keys (MainActivity.kt must use the same spelling).
 const String kReplyCanAskAgainBefore = 'canAskAgainBefore';
 const String kReplyDeniedBefore = 'deniedBefore';
+const String kReplyStartupRequestedAt = 'startupRequestedAt';
+const String kReplyStartupAskedMic = 'startupAskedMic';
+const String kReplyStartupResultAt = 'startupResultAt';
+const String kReplyStartupResultCount = 'startupResultCount';
+const String kReplyStartupHasMic = 'startupHasMic';
+const String kReplyStartupGranted = 'startupGranted';
+const String kReplyStartupRationale = 'startupRationale';
+const String kReplyStartupWroteDenied = 'startupWroteDenied';
 
 /// PRD US-1 / US-2 copy.
 const String kMicPermissionNeededMessage =
@@ -43,6 +51,57 @@ MicPermissionStatus classifyMicPermissionReply(Object? reply) {
     return MicPermissionStatus.permanentlyDenied;
   }
   return MicPermissionStatus.denied;
+}
+
+/// Pure. Diag fields for the startup dialog facts carried in [reply].
+/// The key order is the order they appear in the diag line.
+Map<String, Object?> micStartupDiagFields(Object? reply) {
+  final facts = reply is Map ? reply : null;
+
+  String? startup;
+  if (facts != null) {
+    if (facts[kReplyStartupResultAt] is int) {
+      startup = 'result';
+    } else if (facts[kReplyStartupRequestedAt] is int) {
+      startup = 'noResult';
+    } else {
+      startup = 'none';
+    }
+  }
+
+  String? time(String key) {
+    final value = facts?[key];
+    if (value is! int) return null;
+    try {
+      return DateTime.fromMillisecondsSinceEpoch(value, isUtc: true)
+          .toIso8601String();
+    } on ArgumentError {
+      // Outside the DateTime range.
+      return null;
+    }
+  }
+
+  int? count(String key) {
+    final value = facts?[key];
+    return value is int ? value : null;
+  }
+
+  bool? flag(String key) {
+    final value = facts?[key];
+    return value is bool ? value : null;
+  }
+
+  return {
+    'startup': startup,
+    'startupRequestedAt': time(kReplyStartupRequestedAt),
+    'startupAskedMic': flag(kReplyStartupAskedMic),
+    'startupResultAt': time(kReplyStartupResultAt),
+    'startupResultCount': count(kReplyStartupResultCount),
+    'startupHasMic': flag(kReplyStartupHasMic),
+    'startupGranted': flag(kReplyStartupGranted),
+    'startupRationale': flag(kReplyStartupRationale),
+    'startupWroteDenied': flag(kReplyStartupWroteDenied),
+  };
 }
 
 /// What the tab shows for a status.
@@ -123,6 +182,7 @@ class MicPermissionGate {
         'canAskAgain': facts?['canAskAgain'],
         'canAskAgainBefore': facts?[kReplyCanAskAgainBefore],
         'deniedBefore': facts?[kReplyDeniedBefore],
+        ...micStartupDiagFields(reply),
       });
     }
     return status;

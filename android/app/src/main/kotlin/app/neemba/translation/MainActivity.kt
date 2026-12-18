@@ -24,12 +24,22 @@ class MainActivity : FlutterActivity() {
     private var pendingMicPermission: MethodChannel.Result? = null
     private val micPrefsName = "mic_permission"
     private val micDeniedKey = "denied_before"
+    // Facts about the latest startup dialog, for diagnostics only.
+    private val startupRequestedAtKey = "startup_requested_at"
+    private val startupAskedMicKey = "startup_asked_mic"
+    private val startupResultAtKey = "startup_result_at"
+    private val startupResultCountKey = "startup_result_count"
+    private val startupHasMicKey = "startup_has_mic"
+    private val startupGrantedKey = "startup_granted"
+    private val startupRationaleKey = "startup_rationale"
+    private val startupWroteDeniedKey = "startup_wrote_denied"
     private var pendingMicBefore: Boolean = false
     private var pendingMicDeniedBefore: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         // One dialog batch for everything the app needs up front. Dart does not
-        // get the result; only a mic denial is recorded from it.
+        // get the result here; a mic denial and diagnostic facts are recorded,
+        // and the facts travel with a later micPermissionRequest reply.
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
@@ -38,6 +48,7 @@ class MainActivity : FlutterActivity() {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) {
+            writeStartupRequest(Manifest.permission.RECORD_AUDIO in missing)
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), recordRequestCode)
         }
         super.configureFlutterEngine(flutterEngine)
@@ -112,9 +123,14 @@ class MainActivity : FlutterActivity() {
         val micIndex = permissions.indexOf(Manifest.permission.RECORD_AUDIO)
         val granted = grantResults.getOrNull(micIndex) == PackageManager.PERMISSION_GRANTED
         if (requestCode == recordRequestCode) {
-            if (micIndex >= 0 && grantResults.isNotEmpty()) {
-                recordMicResult(granted, canAskMicAgain())
+            val rationale = canAskMicAgain()
+            val wroteDenied = if (micIndex >= 0 && grantResults.isNotEmpty()) {
+                recordMicResult(granted, rationale)
+            } else {
+                false
             }
+            // Unconditional: an empty or mic-less result must leave a trace too.
+            writeStartupResult(grantResults.size, micIndex >= 0, granted, rationale, wroteDenied)
             return
         }
         val canAskAgain = canAskMicAgain()
@@ -130,7 +146,7 @@ class MainActivity : FlutterActivity() {
                 "canAskAgain" to canAskAgain,
                 "canAskAgainBefore" to pendingMicBefore,
                 "deniedBefore" to pendingMicDeniedBefore,
-            ),
+            ) + readStartupFacts(),
         )
     }
 
@@ -142,13 +158,73 @@ class MainActivity : FlutterActivity() {
 
     // A rationale that was true is the only proof of a real denial: dismissing
     // the first dialog also reports "not granted".
-    private fun recordMicResult(granted: Boolean, sawRationale: Boolean) {
+    // Returns true iff writeMicDenied(true) was called.
+    private fun recordMicResult(granted: Boolean, sawRationale: Boolean): Boolean {
         if (granted) {
             writeMicDenied(false)
         } else if (sawRationale) {
             writeMicDenied(true)
+            return true
+        }
+        return false
+    }
+
+    // Replaces the previous startup record, so only the latest one is kept.
+    private fun writeStartupRequest(askedMic: Boolean) {
+        try {
+            getSharedPreferences(micPrefsName, Context.MODE_PRIVATE).edit()
+                .putLong(startupRequestedAtKey, System.currentTimeMillis())
+                .putBoolean(startupAskedMicKey, askedMic)
+                .remove(startupResultAtKey)
+                .remove(startupResultCountKey)
+                .remove(startupHasMicKey)
+                .remove(startupGrantedKey)
+                .remove(startupRationaleKey)
+                .remove(startupWroteDeniedKey)
+                .apply()
+        } catch (e: Exception) {
+            // Best effort: diagnostics only.
         }
     }
+
+    private fun writeStartupResult(
+        count: Int,
+        hasMic: Boolean,
+        granted: Boolean,
+        rationale: Boolean,
+        wroteDenied: Boolean,
+    ) {
+        try {
+            getSharedPreferences(micPrefsName, Context.MODE_PRIVATE).edit()
+                .putLong(startupResultAtKey, System.currentTimeMillis())
+                .putInt(startupResultCountKey, count)
+                .putBoolean(startupHasMicKey, hasMic)
+                .putBoolean(startupGrantedKey, granted)
+                .putBoolean(startupRationaleKey, rationale)
+                .putBoolean(startupWroteDeniedKey, wroteDenied)
+                .apply()
+        } catch (e: Exception) {
+            // Best effort: diagnostics only.
+        }
+    }
+
+    // Reply keys must match lib/mic_permission.dart. A missing pref is null.
+    private fun readStartupFacts(): Map<String, Any?> =
+        try {
+            val all = getSharedPreferences(micPrefsName, Context.MODE_PRIVATE).all
+            mapOf(
+                "startupRequestedAt" to all[startupRequestedAtKey],
+                "startupAskedMic" to all[startupAskedMicKey],
+                "startupResultAt" to all[startupResultAtKey],
+                "startupResultCount" to all[startupResultCountKey],
+                "startupHasMic" to all[startupHasMicKey],
+                "startupGranted" to all[startupGrantedKey],
+                "startupRationale" to all[startupRationaleKey],
+                "startupWroteDenied" to all[startupWroteDeniedKey],
+            )
+        } catch (e: Exception) {
+            emptyMap()
+        }
 
     private fun readMicDenied(): Boolean =
         try {
