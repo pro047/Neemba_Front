@@ -539,6 +539,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
                       null,
                     );
 
+                    // Lines queued before Stop would otherwise keep being read
+                    // aloud after the session is gone. Matches the MIC tab.
+                    unawaited(textToSpeechService.stop());
                     await _shutdownSession(session);
                   },
                   child: const Text('Stop'),

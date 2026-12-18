@@ -530,6 +530,26 @@ void main() {
     });
   });
 
+  group('Stop 정지', () {
+    // Regression: Stop used to leave the queue alone, so lines enqueued before
+    // Stop kept being read aloud for ~36 s on a real device (2026-12-19).
+    testWidgets('Stop 은 서비스 stop() 을 한 번 불러 대기 중인 읽기를 멈춘다', (tester) async {
+      final tts = _RecordingTts();
+      await mountTab(tester, tts);
+      await start(tester);
+      await deliver(tester, 'a');
+      await deliver(tester, 'b');
+      expect(tts.stopCalls, 0);
+
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Stop'));
+      await tester.pumpAndSettle();
+
+      expect(tts.stopCalls, 1);
+      expect(restClient.stoppedSessions, ['rtmp-1']);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('AC-5 dispose 정지', () {
     testWidgets('AC-5 세션 없이 탭을 떠나도 stop() 이 한 번 불린다', (tester) async {
       final tts = _RecordingTts();
