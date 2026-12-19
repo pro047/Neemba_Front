@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:mvp/api_config.dart';
@@ -14,7 +15,14 @@ class MicClient {
   final ApiConfig config;
   // Null in production: each POST then goes through the top-level `http.post`.
   final http.Client? _httpClient;
-  MicClient(this.config, {http.Client? httpClient}) : _httpClient = httpClient;
+  final ConnectivityCheck _checkConnectivity;
+  MicClient(
+    this.config, {
+    http.Client? httpClient,
+    ConnectivityCheck? checkConnectivity,
+  }) : _httpClient = httpClient,
+       _checkConnectivity =
+           checkConnectivity ?? (() => Connectivity().checkConnectivity());
 
   Future<http.Response> _postJson(Uri url, Map<String, String> payload) {
     final post = _httpClient?.post ?? http.post;
@@ -61,14 +69,22 @@ class MicClient {
       final elapsed = Stopwatch()..start();
       // A hung server would otherwise keep the Start button spinning for
       // minutes; guard absorbs the timeout into an AsyncError.
-      final result = await AsyncValue.guard(
-        () => awaitWithLateCleanup(
+      var result = await AsyncValue.guard<StartSessionResponse?>(
+        () => awaitWithLateCleanup<StartSessionResponse>(
           _postStart(url, sourceLang: sourceLang, targetLang: targetLang),
           // Never written to the controller: the caller has already reported
           // the failure, so this client is the only owner left to stop it.
           onLateValue: (session) => _stopLateSession(session, elapsed),
         ),
       );
+      // Taken before the network check so it measures the POST alone.
+      final ms = elapsed.elapsedMilliseconds;
+      if (result.hasError) {
+        result = AsyncError(
+          await classifyStartError(result.error!, _checkConnectivity),
+          result.stackTrace!,
+        );
+      }
       logD('result $result');
       // guard turns the failure into an AsyncError rather than a throw, so the
       // catch below never sees it. This is the only place a start failure is
@@ -76,10 +92,10 @@ class MicClient {
       // failure against a healthy server — was never explained. The error type
       // alone separates DNS from timeout from TLS from a 5xx.
       diag(result.hasError ? 'mic.start.fail' : 'mic.start.ok', {
-        'ms': elapsed.elapsedMilliseconds,
+        'ms': ms,
         'ep': '/api/mic/start',
         if (result.hasError)
-          'err': describeError(result.error)
+          ...startFailureDiagFields(result.error)
         else
           'sid': maskId(result.value?.sessionId),
       });
@@ -101,6 +117,7 @@ class MicClient {
       'sourceLang': sourceLang,
       'targetLang': targetLang,
     });
+    ensureStartStatusOk(response.statusCode);
     final data = jsonDecode(response.body);
     return StartSessionResponse.fromJson(data);
   }

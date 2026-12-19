@@ -19,12 +19,14 @@ import 'package:mvp/rest_client.dart';
 import 'package:mvp/screen_awake.dart';
 import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
-import 'package:mvp/tts_service.dart';
+import 'package:mvp/mic_server_tts_service.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
 
 class RtmpTranslationTab extends ConsumerStatefulWidget {
-  final TextToSpeechService service;
+  static const Key subtitleBoxKey = Key('rtmp-subtitle-box');
+
+  final MicServerTtsService service;
   const RtmpTranslationTab({super.key, required this.service});
 
   @override
@@ -37,7 +39,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   static const String _awakeOwner = 'rtmp';
   String sourceLangCode = 'ko-KR',
       targetLangCode = englishTargetLanguage.translationCode;
-  late final TextToSpeechService textToSpeechService;
+  late final MicServerTtsService textToSpeechService;
   // Cached in initState so teardown never needs `ref` after dispose.
   late final WsClient wsClient;
   late final RestClient restClient;
@@ -62,6 +64,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   @override
   void initState() {
     textToSpeechService = widget.service;
+    textToSpeechService.speakingIndexListenable.addListener(
+      _onSpeakingIndexChanged,
+    );
     wsClient = ref.read(rtmpWsClientProvider);
     restClient = ref.read(restClientProvider);
     screenFlowController = ref.read(rtmpScreenFlowProvider.notifier);
@@ -119,8 +124,19 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     }
   }
 
+  void _onSpeakingIndexChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
   @override
   void dispose() {
+    textToSpeechService.speakingIndexListenable.removeListener(
+      _onSpeakingIndexChanged,
+    );
+    // Uses the instance cached in initState (never `ref`). The service stays
+    // usable for the next mount; only the provider's onDispose closes it.
+    unawaited(textToSpeechService.stop());
     WidgetsBinding.instance.removeObserver(this);
     // Idempotent: a State that never held the screen awake releases nothing.
     screenAwake.release(_awakeOwner);
@@ -154,6 +170,8 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
   /// second press would re-enter the shared WsClient, resetting the first
   /// chain's retry counter and racing two chains over one channel.
   Future<void> _handleRtmpStart() async {
+    // Pinned before any await: the dropdown stays live while the POST runs.
+    final targetLang = targetLangCode;
     _setStartingRtmp(true);
     try {
       ref.read(inputStateProvider.notifier).state = InputState.rtmp;
@@ -165,7 +183,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
         // the tab is swiped.
         startSessionResultController,
         sourceLang: sourceLangCode,
-        targetLang: targetLangCode,
+        targetLang: targetLang,
       );
 
       if (!mounted) {
@@ -203,7 +221,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
 
       await wsClient.connectWithRetry(
         sessionId: value.sessionId,
-        webSocketUrl: value.webSocketUrl,
+        webSocketUrl: wsUrlWithLang(value.webSocketUrl, targetLang),
         onText: onText,
         maxRetries: kWsRetryUnlimited,
         onReconnectAttempt: (_) => _applyLinkEvent(LinkEvent.reconnectAttempt),
@@ -343,16 +361,23 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     }
     logD(text);
     texts.add(text);
-    textToSpeechService.enqueue(text, language: _targetLanguage.ttsLocale);
+    unawaited(
+      textToSpeechService.enqueue(text, language: _targetLanguage.ttsLocale),
+    );
     setState(() {});
   }
 
   void handleTap(int index) async {
-    final usedFallback = await textToSpeechService.speakAt(
-      index,
-      texts[index],
-      language: _targetLanguage.ttsLocale,
-    );
+    var usedFallback = false;
+    try {
+      usedFallback = await textToSpeechService.speakAt(
+        index,
+        texts[index],
+        language: _targetLanguage.ttsLocale,
+      );
+    } catch (error) {
+      logD('rtmp server tts tap failed: $error');
+    }
     if (usedFallback && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -468,81 +493,92 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     }
 
     Widget successView() {
-      return Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: LinkStatusLine(status: _linkStatus),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: InputDecorator(
-                    decoration: InputDecoration(labelText: 'Source Language'),
-                    child: Text('Korean'),
+      // Bottom only: the AppBar already covers the top inset.
+      return SafeArea(
+        top: false,
+        left: false,
+        right: false,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Align(
+                alignment: Alignment.centerRight,
+                child: LinkStatusLine(status: _linkStatus),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'Source Language'),
+                      child: Text('Korean'),
+                    ),
+                  ),
+                  Expanded(
+                    child: InputDecorator(
+                      decoration: InputDecoration(labelText: 'Target Language'),
+                      child: Text(_targetLanguage.label),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () async {
+                    final session = startSessionResultController.state.value;
+
+                    screenFlowController.reset();
+                    // Clear before tearing down. An offline stop used to throw
+                    // straight out of onPressed as an uncaught async error, and
+                    // the stale session then got stopped a second time from
+                    // dispose(); _shutdownSession swallows that throw now, and
+                    // clearing first closes the tab-swipe window too.
+                    startSessionResultController.state = const AsyncValue.data(
+                      null,
+                    );
+
+                    // Lines queued before Stop would otherwise keep being read
+                    // aloud after the session is gone. Matches the MIC tab.
+                    unawaited(textToSpeechService.stop());
+                    await _shutdownSession(session);
+                  },
+                  child: const Text('Stop'),
+                ),
+              ),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () {
+                    texts = [];
+                    // Subtitles that are gone from the screen should not keep
+                    // being read aloud. Matches the MIC tab.
+                    unawaited(textToSpeechService.stop());
+                    setState(() {});
+                  },
+                  child: Text('Clear Text'),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              Expanded(
+                child: Container(
+                  key: RtmpTranslationTab.subtitleBoxKey,
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey, width: 1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  width: double.infinity,
+                  child: SubtitleListView(
+                    texts: texts,
+                    speakingIndex: current,
+                    onTapItem: handleTap,
                   ),
                 ),
-                Expanded(
-                  child: InputDecorator(
-                    decoration: InputDecoration(labelText: 'Target Language'),
-                    child: Text(_targetLanguage.label),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () async {
-                  final session = startSessionResultController.state.value;
-
-                  screenFlowController.reset();
-                  // Clear before tearing down. An offline stop used to throw
-                  // straight out of onPressed as an uncaught async error, and
-                  // the stale session then got stopped a second time from
-                  // dispose(); _shutdownSession swallows that throw now, and
-                  // clearing first closes the tab-swipe window too.
-                  startSessionResultController.state = const AsyncValue.data(
-                    null,
-                  );
-
-                  await _shutdownSession(session);
-                },
-                child: const Text('Stop'),
               ),
-            ),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () {
-                  texts = [];
-                  // Subtitles that are gone from the screen should not keep
-                  // being read aloud. Matches the MIC tab.
-                  unawaited(textToSpeechService.stop());
-                  setState(() {});
-                },
-                child: Text('Clear Text'),
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.grey, width: 1),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              height: 400,
-              width: double.infinity,
-              child: SubtitleListView(
-                texts: texts,
-                speakingIndex: current,
-                onTapItem: handleTap,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }

@@ -5,7 +5,7 @@ import 'package:mvp/diagnostics.dart';
 import 'package:mvp/mic_translation_tab.dart';
 import 'package:mvp/provider/audio_capture_provider.dart';
 import 'package:mvp/provider/mic_server_tts_provider.dart';
-import 'package:mvp/provider/tts_service_provider.dart';
+import 'package:mvp/provider/rtmp_server_tts_provider.dart';
 import 'package:mvp/rtmp_translation_tab.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -14,7 +14,7 @@ class ModeSelectScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final service = ref.read(textToSpeechServiceProvider);
+    final service = ref.read(rtmpServerTtsProvider);
     final audioCapture = ref.read(audioCaptureProvider);
     final micServerTts = ref.read(micServerTtsProvider);
     return GestureDetector(
