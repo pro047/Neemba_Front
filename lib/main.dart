@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mvp/api_config.dart';
+import 'package:mvp/app_update_prompt.dart';
 import 'package:mvp/diagnostics.dart';
 import 'package:mvp/diagnostics_upload.dart';
 import 'package:mvp/log.dart';
@@ -122,7 +123,7 @@ class NeembaMiniApp extends StatelessWidget {
     return MaterialApp(
       title: 'Neemba',
       theme: ThemeData.dark(),
-      home: const ModeSelectScreen(),
+      home: const AppUpdateHost(child: ModeSelectScreen()),
     );
   }
 }
