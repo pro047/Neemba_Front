@@ -37,6 +37,8 @@ const String kUpdateInstallFailedMessage =
     "Couldn't open the installer. It will try again next time you open the app.";
 const String kUpdateNeedsPermissionMessage =
     'To install the update, allow this app to install unknown apps.';
+const String kUpdateStillNotAllowedMessage =
+    'Installing is still not allowed. Tap Open settings, find neemba in the list, and turn it on.';
 const String kUpdateActionOpenSettings = 'Open settings';
 const String kUpdateActionContinueInstall = 'Continue install';
 const String kUpdateActionClose = 'Close';
@@ -188,11 +190,26 @@ class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
   }
 
   Future<void> _showPermissionGuide(String path) {
+    final stillNotAllowed = ValueNotifier<bool>(false);
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => AlertDialog(
-        content: const Text(kUpdateNeedsPermissionMessage),
+        scrollable: true,
+        content: ValueListenableBuilder<bool>(
+          valueListenable: stillNotAllowed,
+          builder: (_, show, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(kUpdateNeedsPermissionMessage),
+              if (show) ...[
+                const SizedBox(height: 12),
+                const Text(kUpdateStillNotAllowedMessage),
+              ],
+            ],
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
@@ -203,7 +220,9 @@ class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
             child: const Text(kUpdateActionOpenSettings),
           ),
           TextButton(
-            onPressed: () => unawaited(_continueInstall(dialogContext, path)),
+            onPressed: () => unawaited(
+              _continueInstall(dialogContext, path, stillNotAllowed),
+            ),
             child: const Text(kUpdateActionContinueInstall),
           ),
         ],
@@ -211,7 +230,11 @@ class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
     );
   }
 
-  Future<void> _continueInstall(BuildContext dialogContext, String path) async {
+  Future<void> _continueInstall(
+    BuildContext dialogContext,
+    String path,
+    ValueNotifier<bool> stillNotAllowed,
+  ) async {
     if (_installing) return;
     _installing = true;
     final route = ModalRoute.of(dialogContext);
@@ -220,7 +243,11 @@ class _AppUpdateHostState extends ConsumerState<AppUpdateHost> {
     _installing = false;
     // Close may have dismissed the guide while the install call was pending.
     if (!mounted || route == null || !route.isActive) return;
-    if (outcome == InstallOutcome.needsPermission) return;
+    if (outcome == InstallOutcome.needsPermission) {
+      // Shown inside the guide; a SnackBar would sit behind it.
+      stillNotAllowed.value = true;
+      return;
+    }
     navigator.removeRoute(route);
     // The guide is closed first so the message is not hidden behind it.
     if (outcome == InstallOutcome.failed) {

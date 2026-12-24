@@ -93,6 +93,8 @@ const String _installFailed =
     "Couldn't open the installer. It will try again next time you open the app.";
 const String _needsPermission =
     'To install the update, allow this app to install unknown apps.';
+const String _stillNotAllowed =
+    'Installing is still not allowed. Tap Open settings, find neemba in the list, and turn it on.';
 
 /// Pumps the host, answers check() with [_release] and settles on the prompt.
 Future<void> _showPrompt(
@@ -592,6 +594,38 @@ void main() {
 
       expect(fake.installPaths, hasLength(2));
       expect(find.text(_needsPermission), findsOneWidget);
+    });
+
+    testWidgets('Continue install while still not allowed → hint in the guide', (
+      tester,
+    ) async {
+      final fake = _FakeService()
+        ..installResults.addAll([
+          InstallOutcome.needsPermission,
+          InstallOutcome.needsPermission,
+          InstallOutcome.started,
+        ]);
+      final rec = <_Rec>[];
+      await _startDownload(tester, fake, rec);
+      fake.downloadCompleter!.complete(DownloadDone('/x/a.apk', 3));
+      await tester.pumpAndSettle();
+      expect(find.text(_stillNotAllowed), findsNothing);
+
+      await tester.tap(find.text('Continue install'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(_stillNotAllowed),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Open settings'), findsOneWidget);
+
+      await tester.tap(find.text('Continue install'));
+      await tester.pumpAndSettle();
+      expect(fake.installPaths, hasLength(3));
+      expect(find.byType(AlertDialog), findsNothing);
     });
 
     testWidgets('AC-19 Continue install failed → failure message', (
