@@ -17,6 +17,7 @@ import 'package:mvp/provider/ws_client_provider.dart';
 import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/rest_client.dart';
 import 'package:mvp/screen_awake.dart';
+import 'package:mvp/session_notice.dart';
 import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/mic_server_tts_service.dart';
@@ -237,7 +238,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
             return;
           }
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('연결 복구 실패. 다시 시작해 주세요.')),
+            SnackBar(content: Text(permanentFailureMessage(error))),
           );
           screenFlowController.reset();
         },
@@ -305,7 +306,7 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     }
     ScaffoldMessenger.of(
       context,
-    ).showSnackBar(const SnackBar(content: Text('세션 시작에 실패했습니다. 다시 시도해 주세요.')));
+    ).showSnackBar(const SnackBar(content: Text(kStartFailedMessage)));
   }
 
   /// Riverpod rejects provider mutations made during a widget life-cycle,
@@ -381,7 +382,9 @@ class _RtmpTranslationTabState extends ConsumerState<RtmpTranslationTab>
     if (usedFallback && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('${_targetLanguage.label} 음성을 지원하지 않아 영어 음성으로 재생합니다.'),
+          content: Text(
+            "${_targetLanguage.label} voice isn't available. Playing in English instead.",
+          ),
         ),
       );
     }

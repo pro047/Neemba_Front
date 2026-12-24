@@ -68,7 +68,7 @@ class ListenService : Service() {
         if (Build.VERSION.SDK_INT < 26) return
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "번역 재생", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL_ID, "Live translation", NotificationManager.IMPORTANCE_LOW),
         )
     }
 
@@ -80,8 +80,8 @@ class ListenService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Neemba 번역 중")
-            .setContentText("화면을 꺼도 번역이 계속됩니다")
+            .setContentTitle("Neemba is translating")
+            .setContentText("Translation continues with the screen off")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .setContentIntent(open)

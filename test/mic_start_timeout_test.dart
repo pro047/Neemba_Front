@@ -36,11 +36,11 @@ class _GrantedMicPermission implements MicPermissionPlatform {
 }
 
 const String _timeoutText = 'Server is not responding. Please try again.';
-const String _failedText = 'create session failed';
+const String _failedText = "Couldn't start translation. Please try again.";
 const String _unreachableText =
     "Couldn't reach the server. Please try again later.";
 const String _serverErrorText =
-    "The server couldn't start the session. Please try again later.";
+    "The server couldn't start translation. Please try again later.";
 const String _startPath = '/api/mic/start';
 const String _stopPath = '/api/mic/stop';
 

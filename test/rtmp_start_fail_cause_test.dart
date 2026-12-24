@@ -27,9 +27,9 @@ const String _offlineText =
 const String _unreachableText =
     "Couldn't reach the server. Please try again later.";
 const String _serverErrorText =
-    "The server couldn't start the session. Please try again later.";
+    "The server couldn't start translation. Please try again later.";
 const String _timeoutText = 'Server is not responding. Please try again.';
-const String _failedText = 'create session failed';
+const String _failedText = "Couldn't start translation. Please try again.";
 const String _startPath = '/api/sessions/start';
 const String _stopPath = '/api/sessions/stop';
 
@@ -304,7 +304,7 @@ void main() {
     }
 
     // AC-30
-    testWidgets('AC-30 200 + 비JSON 본문이면 create session failed, 확인 호출 0회', (
+    testWidgets('AC-30 200 + 비JSON 본문이면 일반 시작 실패 문구, 확인 호출 0회', (
       tester,
     ) async {
       final check = _Check.answer(const [ConnectivityResult.none]);

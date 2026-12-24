@@ -77,7 +77,7 @@ class DiagnosticsScreen extends StatefulWidget {
 }
 
 class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
-  String _content = '읽는 중…';
+  String _content = 'Loading…';
 
   @override
   void initState() {
@@ -88,14 +88,14 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   Future<void> _load() async {
     final recorder = diagnostics;
     if (recorder == null) {
-      _show('진단 로그를 사용할 수 없습니다 — 저장 디렉터리를 얻지 못했습니다.');
+      _show('Diagnostic log is unavailable: no storage directory.');
       return;
     }
     try {
       final text = await recorder.readAll();
-      _show(text.isEmpty ? '(기록 없음)' : text);
+      _show(text.isEmpty ? '(No entries)' : text);
     } catch (error) {
-      _show('로그를 읽지 못했습니다: $error');
+      _show("Couldn't read the log: $error");
     }
   }
 
@@ -120,16 +120,16 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('진단 로그'),
+        title: const Text('Diagnostic log'),
         actions: [
           IconButton(
             icon: const Icon(Icons.bug_report),
-            tooltip: '테스트 예외',
+            tooltip: 'Test error',
             onPressed: () => unawaited(_raiseTestError()),
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: '새로고침',
+            tooltip: 'Refresh',
             onPressed: () => unawaited(_load()),
           ),
         ],

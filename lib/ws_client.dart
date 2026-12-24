@@ -23,17 +23,32 @@ const int kWsMaxRetriesMic = 6;
 
 /// maxRetries value for a session the app must never end on its own
 /// (URL/RTMP: no uplink the app keeps, so the session does not die by itself).
-/// Only stop/close or close code 4404 ends it.
+/// Only stop/close or close code 4404/4410 ends it.
 const int? kWsRetryUnlimited = null;
 
 /// 라이브가 아닌 세션에 붙었을 때 서버가 보내는 close code
 /// (`CLOSE_SESSION_NOT_FOUND`, services/python websocket.py). 이걸 받으면
 /// 세션이 이미 끝난 것이므로 재시도는 무의미하다.
 ///
-/// 주의: 서버가 teardown 하면서 기존 소켓을 닫을 때는 1000(정상 종료)으로
-/// 나간다. 그래서 4404는 재접속을 시도해야만 볼 수 있고, 1000을 받았다고
-/// 곧바로 포기하면 진짜 순단과 구분하지 못한다.
+/// 주의: 1000(정상 종료)은 종료 신호가 아니다. 세션이 살아 있어도 서버가
+/// keepalive 로 떨어뜨린 소켓은 1000으로 닫으므로, 1000을 받으면 재접속해야 한다.
 const int kWsSessionNotFound = 4404;
+
+/// Sent on every live socket when the server ends the session
+/// (`CLOSE_SESSION_ENDED`, services/python websocket.py). Same contract as
+/// [kWsSessionNotFound]: do not retry.
+const int kWsSessionEnded = 4410;
+
+/// Passed to onPermanentFailure when the server said the session is over
+/// ([kWsSessionNotFound] or [kWsSessionEnded]), as opposed to the retry budget
+/// running out.
+class WsSessionOver implements Exception {
+  const WsSessionOver(this.closeCode);
+  final int closeCode;
+
+  @override
+  String toString() => 'WsSessionOver: $closeCode';
+}
 
 /// A black-holed TCP connect never completes on its own, so the handshake gets
 /// its own deadline; without it a single attempt can hang the whole retry loop.
@@ -397,13 +412,17 @@ class WsClient {
       'retry': _currentRetry,
     });
 
-    if (closeCode == kWsSessionNotFound) {
+    if (closeCode == kWsSessionNotFound || closeCode == kWsSessionEnded) {
       // The server says this session is not live. Nothing to come back to, so
       // stop here instead of spending the rest of the budget on a dead id.
       logD('ws session gone (close code $closeCode) — giving up');
-      diag('ws.giveup', {'code': closeCode, 'reason': 'session-not-found'});
+      diag('ws.giveup', {
+        'code': closeCode,
+        'reason':
+            closeCode == kWsSessionEnded ? 'session-ended' : 'session-not-found',
+      });
       _shouldReconnect = false;
-      onPermanentFailure?.call(error ?? 'session not found');
+      onPermanentFailure?.call(WsSessionOver(closeCode!));
       return;
     }
 

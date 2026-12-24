@@ -23,6 +23,7 @@ import 'package:mvp/provider/screen_awake_provider.dart';
 import 'package:mvp/provider/screen_change_provider.dart';
 import 'package:mvp/provider/ws_client_provider.dart';
 import 'package:mvp/screen_awake.dart';
+import 'package:mvp/session_notice.dart';
 import 'package:mvp/start_request.dart';
 import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/type.dart';
@@ -142,7 +143,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
           _handleMicStartFailure(
             session,
             error: 'link down on resume',
-            snackBarMessage: '세션이 종료되었습니다. 다시 시작해 주세요.',
+            snackBarMessage: kTranslationEndedMessage,
           ),
         );
       case MicResumeAction.showPendingNotice:
@@ -375,7 +376,9 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
     if (usedFallback && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('${_targetLanguage.label} 음성을 지원하지 않아 영어 음성으로 재생합니다.'),
+          content: Text(
+            "${_targetLanguage.label} voice isn't available. Playing in English instead.",
+          ),
         ),
       );
     }
@@ -537,7 +540,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                                   _handleMicStartFailure(
                                     session,
                                     error: reason,
-                                    snackBarMessage: '세션이 종료되었습니다. 다시 시작해 주세요.',
+                                    snackBarMessage: kTranslationEndedMessage,
                                   ),
                                 );
                               },
@@ -591,7 +594,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                                   _handleMicStartFailure(
                                     session,
                                     error: error,
-                                    snackBarMessage: '연결 복구 실패. 다시 시작해 주세요.',
+                                    snackBarMessage: permanentFailureMessage(error),
                                   ),
                                 );
                               },
@@ -614,7 +617,7 @@ class _MicTranslationTabState extends ConsumerState<MicTranslationTab>
                             await _handleMicStartFailure(
                               session,
                               error: error,
-                              snackBarMessage: '마이크 시작에 실패했습니다. 다시 시도해 주세요.',
+                              snackBarMessage: "Couldn't start the microphone. Please try again.",
                             );
                           } finally {
                             // Every exit path — early return, throw, success —

@@ -321,8 +321,25 @@ void main() {
       container.read(rtmpScreenFlowProvider).value?.status,
       ScreenState.waiting,
     );
-    expect(find.text('연결 복구 실패. 다시 시작해 주세요.'), findsOneWidget);
+    expect(find.text('Connection lost. Tap Start to try again.'), findsOneWidget);
   });
+
+  for (final code in const [kWsSessionEnded, kWsSessionNotFound]) {
+    testWidgets('서버가 세션을 끝내면($code) 종료 안내를 보여준다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      wsClient.onPermanentFailure!(WsSessionOver(code));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(
+        find.text('Translation has ended. Tap Start to begin again.'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(ElevatedButton, 'Start'), findsOneWidget);
+    });
+  }
 
   testWidgets('AC-14 첫 연결 실패에서 화면 유지를 끈다', (tester) async {
     wsClient.throwOnConnect = true;
@@ -332,7 +349,7 @@ void main() {
 
     expect(platform.calls, [true, false]);
     expect(screenAwake.isHeld, isFalse);
-    expect(find.text('세션 시작에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
+    expect(find.text("Couldn't start translation. Please try again."), findsOneWidget);
     expect(restClient.stoppedSessions, ['rtmp-1']);
   });
 
@@ -495,7 +512,7 @@ void main() {
       expect(listenPlatform.count('start:mediaPlayback'), 1);
       expect(listenPlatform.count('stop'), 1);
       expect(listenService.isHeld, isFalse);
-      expect(find.text('세션 시작에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
+      expect(find.text("Couldn't start translation. Please try again."), findsOneWidget);
     });
 
     testWidgets('AC-112 서비스 실행 중이면 paused에서도 WsClient를 foreground로 둔다', (
@@ -739,7 +756,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(SnackBar), findsOneWidget);
-      expect(find.text('연결 복구 실패. 다시 시작해 주세요.'), findsOneWidget);
+      expect(find.text('Connection lost. Tap Start to try again.'), findsOneWidget);
       expect(
         container.read(rtmpScreenFlowProvider).value?.status,
         ScreenState.waiting,
@@ -761,7 +778,7 @@ void main() {
         container.read(rtmpScreenFlowProvider).value?.status,
         ScreenState.waiting,
       );
-      expect(find.text('세션 시작에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
+      expect(find.text("Couldn't start translation. Please try again."), findsOneWidget);
       _expectLine(tester, 'NOT CONNECTED', Colors.grey);
     });
 
