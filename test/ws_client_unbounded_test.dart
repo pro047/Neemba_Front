@@ -48,6 +48,7 @@ class _Calls {
   final List<int> attempts = <int>[];
   int reconnected = 0;
   int permanentFailures = 0;
+  Object? lastFailure;
   int parked = 0;
 }
 
@@ -119,7 +120,10 @@ void main() {
         maxBackoff: _maxBackoff,
         onReconnectAttempt: calls.attempts.add,
         onReconnected: () => calls.reconnected++,
-        onPermanentFailure: (_) => calls.permanentFailures++,
+        onPermanentFailure: (error) {
+          calls.permanentFailures++;
+          calls.lastFailure = error;
+        },
         onParked: () => calls.parked++,
       );
     }
@@ -183,6 +187,10 @@ void main() {
       await Future<void>.delayed(_quietWindow);
 
       expect(calls.permanentFailures, 1);
+      expect(
+        calls.lastFailure,
+        isA<WsSessionOver>().having((e) => e.closeCode, 'closeCode', 4404),
+      );
       expect(calls.attempts, isEmpty);
       expect(calls.parked, 0);
       expect(server.requests, hasLength(1));
@@ -205,6 +213,24 @@ void main() {
       expect(calls.attempts.length, attemptsBefore4404);
     });
 
+    test('4410(세션 종료)이면 바로 포기하고 재시도하지 않는다', () async {
+      await connect(maxRetries: kWsRetryUnlimited);
+      await _waitFor(() => server.sockets.length == 1);
+
+      await server.sockets.single.close(kWsSessionEnded);
+      await _waitFor(() => calls.permanentFailures == 1);
+      await Future<void>.delayed(_quietWindow);
+
+      expect(calls.permanentFailures, 1);
+      expect(
+        calls.lastFailure,
+        isA<WsSessionOver>().having((e) => e.closeCode, 'closeCode', 4410),
+      );
+      expect(calls.attempts, isEmpty);
+      expect(calls.parked, 0);
+      expect(server.requests, hasLength(1));
+    });
+
     test('AC-206 MIC 예산(kWsMaxRetriesMic=6)은 그대로 6회 뒤 포기한다', () async {
       expect(kWsMaxRetriesMic, 6);
 
@@ -214,6 +240,7 @@ void main() {
 
       expect(calls.attempts, [1, 2, 3, 4, 5, 6]);
       expect(calls.permanentFailures, 1);
+      expect(calls.lastFailure, isNot(isA<WsSessionOver>()));
       expect(calls.reconnected, 0);
     });
 
@@ -313,6 +340,25 @@ void main() {
       client.setForeground(false);
 
       await server.sockets.single.close(kWsSessionNotFound);
+      await _waitFor(() => calls.permanentFailures == 1);
+      await Future<void>.delayed(_quietWindow);
+
+      expect(calls.parked, 0);
+      expect(calls.permanentFailures, 1);
+      expect(calls.attempts, isEmpty);
+
+      client.setForeground(true);
+      await Future<void>.delayed(_quietWindow);
+      expect(calls.attempts, isEmpty);
+      expect(server.requests, hasLength(1));
+    });
+
+    test('백그라운드에서 4410 으로 닫히면 park 하지 않고 포기한다', () async {
+      await connect(maxRetries: kWsRetryUnlimited);
+      await _waitFor(() => server.sockets.length == 1);
+      client.setForeground(false);
+
+      await server.sockets.single.close(kWsSessionEnded);
       await _waitFor(() => calls.permanentFailures == 1);
       await Future<void>.delayed(_quietWindow);
 
