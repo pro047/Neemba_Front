@@ -13,9 +13,11 @@ import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val recordRequestCode = 101
@@ -85,6 +87,65 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.neemba.translation/app_update")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "versionName" -> result.success(installedVersionName())
+                    "updateDirectory" -> result.success(updateDirectory())
+                    "installApk" -> result.success(installApk(call.argument<String>("path")))
+                    "openInstallSettings" -> openInstallSettings(result)
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun installedVersionName(): String? =
+        try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            null
+        }
+
+    // Must stay in step with res/xml/update_file_paths.xml.
+    private fun updateDirectory(): String? =
+        try {
+            File(filesDir, "updates").apply { mkdirs() }.absolutePath
+        } catch (e: Exception) {
+            null
+        }
+
+    private fun installApk(path: String?): String {
+        return try {
+            val file = path?.let { File(it) }
+            if (file == null || !file.isFile) return "failed"
+            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                return "needsPermission"
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.update_files", file)
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            "started"
+        } catch (e: Exception) {
+            "failed"
+        }
+    }
+
+    private fun openInstallSettings(result: MethodChannel.Result) {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= 26) {
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+            } else {
+                Intent(Settings.ACTION_SECURITY_SETTINGS)
+            }
+            startActivity(intent)
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("unavailable", e.message, null)
+        }
     }
 
     private fun requestMicPermission(result: MethodChannel.Result) {
