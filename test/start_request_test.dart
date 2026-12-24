@@ -40,9 +40,9 @@ const String _offlineText =
 const String _unreachableText =
     "Couldn't reach the server. Please try again later.";
 const String _serverErrorText =
-    "The server couldn't start the session. Please try again later.";
+    "The server couldn't start translation. Please try again later.";
 const String _timeoutText = 'Server is not responding. Please try again.';
-const String _failedText = 'create session failed';
+const String _failedText = "Couldn't start translation. Please try again.";
 
 /// A connectivity check that answers [results] and counts its calls.
 class _Check {
@@ -85,7 +85,7 @@ void main() {
         kStartTimeoutMessage,
         'Server is not responding. Please try again.',
       );
-      expect(kStartFailedMessage, 'create session failed');
+      expect(kStartFailedMessage, "Couldn't start translation. Please try again.");
     });
   });
 
@@ -115,7 +115,7 @@ void main() {
       ]) {
         expect(
           startFailureMessage(error),
-          'create session failed',
+          "Couldn't start translation. Please try again.",
           reason: 'error=$error',
         );
       }
@@ -315,7 +315,7 @@ void main() {
     });
 
     // AC-21
-    test('AC-21 4xx·5xx 밖의 상태 코드(302·199·600)는 create session failed', () {
+    test('AC-21 4xx·5xx 밖의 상태 코드(302·199·600)는 일반 시작 실패 문구', () {
       for (final code in const [302, 199, 600]) {
         expect(
           startFailureMessage(StartHttpStatusException(code)),
@@ -326,7 +326,7 @@ void main() {
     });
 
     // AC-21
-    test('AC-21 시간 초과는 시간 초과 문구, 그 밖(Format·State·null)은 create session failed', () {
+    test('AC-21 시간 초과는 시간 초과 문구, 그 밖(Format·State·null)은 일반 시작 실패 문구', () {
       expect(startFailureMessage(TimeoutException('x')), _timeoutText);
       for (final Object? error in <Object?>[
         const FormatException('bad json'),

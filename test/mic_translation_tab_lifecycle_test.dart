@@ -40,8 +40,8 @@ class _GrantedMicPermission implements MicPermissionPlatform {
   Future<void> openAppSettings() async {}
 }
 
-const String _sessionEnded = '세션이 종료되었습니다. 다시 시작해 주세요.';
-const String _recoveryFailed = '연결 복구 실패. 다시 시작해 주세요.';
+const String _sessionEnded = 'Translation has ended. Tap Start to begin again.';
+const String _recoveryFailed = 'Connection lost. Tap Start to try again.';
 const String _retryPrefix = '연결 끊김. 재연결 시도 중...';
 const String _recovered = '연결이 복구되었습니다.';
 
@@ -417,6 +417,21 @@ void main() {
     // Lifecycle starts as null in tests, which counts as foreground: shown now.
     expect(find.text(_recoveryFailed), findsOneWidget);
   });
+
+  for (final code in const [kWsSessionEnded, kWsSessionNotFound]) {
+    testWidgets('서버가 세션을 끝내면($code) 종료 안내를 보여준다', (tester) async {
+      await mountTab(tester);
+      await tapStart(tester);
+
+      wsClient.onPermanentFailure!(WsSessionOver(code));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(find.text(_sessionEnded), findsOneWidget);
+      expect(find.text(_recoveryFailed), findsNothing);
+      expect(find.widgetWithText(ElevatedButton, 'Start'), findsOneWidget);
+    });
+  }
 
   testWidgets('AC-19 업링크 세션 소실에서 화면 유지를 끈다', (tester) async {
     await mountTab(tester);
@@ -1003,7 +1018,7 @@ void main() {
       expect(listenPlatform.count('start:microphoneMediaPlayback'), 1);
       expect(listenPlatform.count('stop'), 1);
       expect(listenService.isHeld, isFalse);
-      expect(find.text('마이크 시작에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
+      expect(find.text("Couldn't start the microphone. Please try again."), findsOneWidget);
     });
 
     testWidgets('AC-119 경계: 서비스 시작 실패여도 세션은 그대로 시작하고 끝에 stop을 보낸다', (
@@ -1185,7 +1200,7 @@ void main() {
         container.read(micScreenFlowProvider).value?.status,
         ScreenState.waiting,
       );
-      expect(find.text('마이크 시작에 실패했습니다. 다시 시도해 주세요.'), findsOneWidget);
+      expect(find.text("Couldn't start the microphone. Please try again."), findsOneWidget);
       _expectLine(tester, 'NOT CONNECTED', Colors.grey);
     });
 

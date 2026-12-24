@@ -15,7 +15,7 @@ const String kListenServiceNotificationStatus = 'notificationPermissionStatus';
 /// Shown at most once per app run (both tabs share it) when notifications are
 /// denied.
 const String kNotificationPermissionNotice =
-    '알림 권한이 없어 화면을 끄면 번역이 끊길 수 있습니다. 설정에서 Neemba 알림을 허용해 주세요.';
+    'Translation may stop when the screen is off. Allow Neemba notifications in Settings.';
 
 enum ListenServiceType {
   /// RTMP session: only playback of the translated audio.

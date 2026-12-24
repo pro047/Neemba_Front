@@ -381,7 +381,7 @@ void main() {
     test('AC-121 안내 문구는 설계 원문 그대로', () {
       expect(
         kNotificationPermissionNotice,
-        '알림 권한이 없어 화면을 끄면 번역이 끊길 수 있습니다. 설정에서 Neemba 알림을 허용해 주세요.',
+        'Translation may stop when the screen is off. Allow Neemba notifications in Settings.',
       );
     });
   });

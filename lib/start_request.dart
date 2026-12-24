@@ -14,13 +14,14 @@ const Duration kConnectivityCheckTimeout = Duration(seconds: 1);
 /// PRD decision 3. English UI copy.
 const String kStartTimeoutMessage =
     'Server is not responding. Please try again.';
-const String kStartFailedMessage = 'create session failed';
+const String kStartFailedMessage =
+    "Couldn't start translation. Please try again.";
 const String kStartOfflineMessage =
     "You're offline. Check your internet connection and try again.";
 const String kStartUnreachableMessage =
     "Couldn't reach the server. Please try again later.";
 const String kStartServerErrorMessage =
-    "The server couldn't start the session. Please try again later.";
+    "The server couldn't start translation. Please try again later.";
 
 typedef ConnectivityCheck = Future<List<ConnectivityResult>> Function();
 

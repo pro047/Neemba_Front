@@ -26,7 +26,7 @@ import 'package:mvp/subtitle_list_view.dart';
 import 'package:mvp/type.dart';
 import 'package:mvp/ws_client.dart';
 
-const String _swahiliFallbackNotice = 'Swahili 음성을 지원하지 않아 영어 음성으로 재생합니다.';
+const String _swahiliFallbackNotice = "Swahili voice isn't available. Playing in English instead.";
 
 /// Stands in for AudioPlayer without touching its constructor, which would
 /// reach the platform channels and wait on a `prepared` event no mock sends.
