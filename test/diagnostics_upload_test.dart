@@ -113,12 +113,16 @@ void main() {
     int maxEntries = kUploadMaxEntries,
     int maxBytes = kUploadMaxBodyBytes,
     Duration timeout = kUploadTimeout,
+    Future<String?> Function()? readAppVersion,
+    Duration appVersionTimeout = kAppVersionTimeout,
   }) =>
       DiagnosticsUploader(
         diagnostics: diagnostics,
         endpoint: endpoint,
         client: server,
         timeout: timeout,
+        readAppVersion: readAppVersion,
+        appVersionTimeout: appVersionTimeout,
         maxEntries: maxEntries,
         maxBytes: maxBytes,
       );
@@ -306,7 +310,7 @@ void main() {
 
   group('encodeUploadBody', () {
     // AC-17
-    test('AC-17 the body is exactly installId and entries, no appVersion', () {
+    test('AC-17 without a version the body is exactly installId and entries', () {
       expect(
         encodeUploadBody(_uuid, const [DiagnosticEntry(3, 'x')]),
         '{"installId":"$_uuid","entries":[{"seq":3,"line":"x"}]}',
@@ -328,6 +332,189 @@ void main() {
         expect(entry['seq'], isA<int>());
         expect(entry['line'], isA<String>());
       }
+    });
+  });
+
+  group('appVersion', () {
+    test('US-1 a known version is a top-level field of the body', () {
+      expect(
+        encodeUploadBody(
+          _uuid,
+          const [DiagnosticEntry(3, 'x')],
+          appVersion: '1.3.0+5',
+        ),
+        '{"installId":"$_uuid","appVersion":"1.3.0+5",'
+        '"entries":[{"seq":3,"line":"x"}]}',
+      );
+    });
+
+    test('US-1 the split counts appVersion up to the exact byte', () {
+      int size(List<DiagnosticEntry> batch) => utf8
+          .encode(encodeUploadBody(_uuid, batch, appVersion: '1.3.0+5'))
+          .length;
+      final ten = [for (var i = 0; i < 10; i++) DiagnosticEntry(i, '가 $i')];
+      List<int> split(int cap) {
+        final batches = splitIntoBatches(
+          ten,
+          installId: _uuid,
+          appVersion: '1.3.0+5',
+          maxBytes: cap,
+        );
+        for (final batch in batches) {
+          expect(size(batch), lessThanOrEqualTo(cap));
+        }
+        return sizes(batches);
+      }
+
+      expect(split(size(ten)), [10]);
+      expect(split(size(ten) - 1), [9, 1]);
+    });
+
+    test('US-1 an upload at the byte cap never sends an oversized body',
+        () async {
+      final diagnostics = await openDiag();
+      final server = _FakeServer();
+      const cap = kUploadMinBodyBytes;
+      // Sized so everything fits in one body only if appVersion is ignored.
+      final first = diagnostics.nextSeq;
+      const stamp = '2026-08-22T12:00:00.000Z ';
+      List<DiagnosticEntry> lines(int lastPad) => [
+            for (var i = 0; i < 9; i++)
+              DiagnosticEntry(
+                first + i,
+                '$stamp${'a' * (i < 8 ? 3900 : lastPad)}',
+              ),
+          ];
+      final pad = cap - bodyBytes(lines(0));
+      expect(pad, greaterThan(0));
+      expect(bodyBytes(lines(pad)), cap);
+      for (var i = 0; i < 9; i++) {
+        diagnostics.record('a' * (i < 8 ? 3900 : pad));
+      }
+
+      final result = await uploaderFor(
+        diagnostics,
+        server,
+        maxBytes: cap,
+        readAppVersion: () async => '1.3.0+5',
+      ).upload(reason: 'test');
+
+      expect(result.status, UploadRunStatus.completed);
+      expect(server.requests.map((request) => request.seqs.length), [8, 1]);
+      for (final request in server.requests) {
+        expect(request.bytes, lessThanOrEqualTo(cap));
+        expect(request.json['appVersion'], '1.3.0+5');
+      }
+    });
+
+    test('US-1 every batch of a run, 413 halves included, has one version',
+        () async {
+      final diagnostics = await openDiag();
+      final server = _FakeServer(
+        (request) async => _status(request.seqs.length > 2 ? 413 : 200),
+      );
+      // A different answer per call: a second lookup would show up in a body.
+      var reads = 0;
+      final uploader = uploaderFor(
+        diagnostics,
+        server,
+        maxEntries: 4,
+        readAppVersion: () async => '1.3.0+${++reads}',
+      );
+      for (var i = 0; i < 6; i++) {
+        diagnostics.record('e$i');
+      }
+
+      await uploader.upload(reason: 'test');
+
+      expect(
+        server.requests.map((request) => request.seqs.length),
+        [4, 2, 2, 2],
+      );
+      expect(
+        server.requests.map((request) => request.json['appVersion']),
+        everyElement('1.3.0+1'),
+      );
+      expect(reads, 1);
+    });
+
+    final unusable = <String, Future<String?> Function()>{
+      'null': () async => null,
+      'empty': () async => '',
+      '65 characters': () async => '1' * 65,
+      'an async error': () async => throw StateError('boom'),
+      'a sync error': () => throw StateError('boom'),
+      'no answer': () => Completer<String?>().future,
+    };
+    for (final MapEntry(key: name, value: read) in unusable.entries) {
+      test('US-2 $name: sent without the appVersion key', () async {
+        final diagnostics = await openDiag();
+        final server = _FakeServer();
+        final uploader = uploaderFor(
+          diagnostics,
+          server,
+          readAppVersion: read,
+          appVersionTimeout: const Duration(milliseconds: 50),
+        );
+        final seq = diagnostics.nextSeq;
+        diagnostics.record('a');
+
+        final result = await uploader.upload(reason: 'test');
+
+        expect(result.status, UploadRunStatus.completed);
+        expect(result.cursor, seq);
+        expect(server.requests, hasLength(1));
+        expect(server.requests.single.json.keys, ['installId', 'entries']);
+        expect(server.requests.single.seqs, [seq]);
+      });
+    }
+
+    test('US-2 the default lookup limit is 2 seconds', () {
+      expect(kAppVersionTimeout, const Duration(seconds: 2));
+      expect(
+        DiagnosticsUploader(
+          diagnostics: Diagnostics(directory: directory, clock: clock),
+          endpoint: endpoint,
+          client: _FakeServer(),
+        ).appVersionTimeout,
+        const Duration(seconds: 2),
+      );
+    });
+
+    test('US-2 exactly 64 characters is sent', () async {
+      final diagnostics = await openDiag();
+      final server = _FakeServer();
+      diagnostics.record('a');
+
+      await uploaderFor(
+        diagnostics,
+        server,
+        readAppVersion: () async => '1' * 64,
+      ).upload(reason: 'test');
+
+      expect(server.requests.single.json['appVersion'], '1' * 64);
+    });
+
+    test('FR-5 a second upload during the version lookup is skipped', () async {
+      final diagnostics = await openDiag();
+      final server = _FakeServer();
+      final version = Completer<String?>();
+      final uploader = uploaderFor(
+        diagnostics,
+        server,
+        readAppVersion: () => version.future,
+      );
+      diagnostics.record('a');
+
+      final running = uploader.upload(reason: 'one');
+      final second = await uploader.upload(reason: 'two');
+      expect(second.status, UploadRunStatus.skipped);
+      expect(server.requests, isEmpty);
+
+      version.complete('1.3.0+5');
+      expect((await running).status, UploadRunStatus.completed);
+      expect(server.requests, hasLength(1));
+      expect(uploader.inFlight, isFalse);
     });
   });
 

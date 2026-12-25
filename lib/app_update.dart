@@ -9,6 +9,7 @@ import 'package:mvp/log.dart';
 
 const String kAppUpdateChannelName = 'app.neemba.translation/app_update';
 const String kAppUpdateVersionName = 'versionName'; // → String?
+const String kAppUpdateVersionWithBuild = 'versionWithBuild'; // → String?
 const String kAppUpdateDirectory = 'updateDirectory'; // → String?
 const String kAppUpdateInstall = 'installApk'; // {'path': String}
 const String kAppUpdateOpenInstallSettings = 'openInstallSettings';
@@ -394,6 +395,11 @@ class MethodChannelAppUpdatePlatform implements AppUpdatePlatform {
 
   @override
   Future<String?> installedVersionName() => _invoke(kAppUpdateVersionName);
+
+  /// `versionName+versionCode` of the installed build, e.g. `1.3.0+5`. Not
+  /// part of [AppUpdatePlatform]: the update check only needs the name.
+  Future<String?> installedVersionWithBuild() =>
+      _invoke(kAppUpdateVersionWithBuild);
 
   @override
   Future<String?> updateDirectory() => _invoke(kAppUpdateDirectory);

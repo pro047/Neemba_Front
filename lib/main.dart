@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mvp/api_config.dart';
+import 'package:mvp/app_update.dart';
 import 'package:mvp/app_update_prompt.dart';
 import 'package:mvp/diagnostics.dart';
 import 'package:mvp/diagnostics_upload.dart';
@@ -108,6 +109,8 @@ void _attachUploader() {
       DiagnosticsUploader(
         diagnostics: recorder,
         endpoint: diagnosticsUploadEndpoint(config.httpUrl),
+        readAppVersion:
+            const MethodChannelAppUpdatePlatform().installedVersionWithBuild,
       ),
     );
   } catch (error) {
