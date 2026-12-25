@@ -14,6 +14,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -92,6 +93,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "versionName" -> result.success(installedVersionName())
+                    "versionWithBuild" -> result.success(installedVersionWithBuild())
                     "updateDirectory" -> result.success(updateDirectory())
                     "installApk" -> result.success(installApk(call.argument<String>("path")))
                     "openInstallSettings" -> openInstallSettings(result)
@@ -103,6 +105,14 @@ class MainActivity : FlutterActivity() {
     private fun installedVersionName(): String? =
         try {
             packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            null
+        }
+
+    private fun installedVersionWithBuild(): String? =
+        try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            info.versionName?.let { "$it+${PackageInfoCompat.getLongVersionCode(info)}" }
         } catch (e: Exception) {
             null
         }
