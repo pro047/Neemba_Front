@@ -14,6 +14,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -37,6 +38,7 @@ class MainActivity : FlutterActivity() {
     private val startupWroteDeniedKey = "startup_wrote_denied"
     private var pendingMicBefore: Boolean = false
     private var pendingMicDeniedBefore: Boolean = false
+    private val listenOwner = Any()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         // One dialog batch for everything the app needs up front. Dart does not
@@ -92,6 +94,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "versionName" -> result.success(installedVersionName())
+                    "versionWithBuild" -> result.success(installedVersionWithBuild())
                     "updateDirectory" -> result.success(updateDirectory())
                     "installApk" -> result.success(installApk(call.argument<String>("path")))
                     "openInstallSettings" -> openInstallSettings(result)
@@ -100,9 +103,28 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    // The Dart session dies with the engine without running its own cleanup.
+    // The owner check matters because a finished activity can be destroyed after
+    // a newer one has already started its own session.
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        if (ListenService.owner === listenOwner) {
+            ListenService.owner = null
+            stopService(Intent(this, ListenService::class.java))
+        }
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     private fun installedVersionName(): String? =
         try {
             packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            null
+        }
+
+    private fun installedVersionWithBuild(): String? =
+        try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            info.versionName?.let { "$it+${PackageInfoCompat.getLongVersionCode(info)}" }
         } catch (e: Exception) {
             null
         }
@@ -349,6 +371,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         try {
+            ListenService.owner = listenOwner
             // startService, not startForegroundService: see DESIGN §1.1.
             startService(
                 Intent(this, ListenService::class.java)

@@ -1014,6 +1014,38 @@ void main() {
       expect(recorded[3], ('openInstallSettings', null));
     });
 
+    test('installedVersionWithBuild asks for versionWithBuild', () async {
+      final recorded = <(String, Object?)>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        recorded.add((call.method, call.arguments));
+        return '1.3.0+5';
+      });
+      const platform = MethodChannelAppUpdatePlatform();
+
+      expect(await platform.installedVersionWithBuild(), '1.3.0+5');
+      expect(recorded, [('versionWithBuild', null)]);
+    });
+
+    test('installedVersionWithBuild is null on a missing or failing handler',
+        () async {
+      const platform = MethodChannelAppUpdatePlatform();
+      expect(await platform.installedVersionWithBuild(), isNull);
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'unavailable', message: 'boom');
+      });
+      expect(await platform.installedVersionWithBuild(), isNull);
+    });
+
+    // A name mismatch would only drop the version silently on a device.
+    test('MainActivity handles both version methods', () {
+      final source = File(
+        'android/app/src/main/kotlin/app/neemba/translation/MainActivity.kt',
+      ).readAsStringSync();
+      expect(source, contains('"versionName" -> result.success('));
+      expect(source, contains('"versionWithBuild" -> result.success('));
+    });
+
     test('AC-21 install replies map to InstallOutcome', () async {
       String reply = 'needsPermission';
       messenger.setMockMethodCallHandler(channel, (call) async => reply);

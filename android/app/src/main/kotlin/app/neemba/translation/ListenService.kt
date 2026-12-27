@@ -20,6 +20,9 @@ class ListenService : Service() {
 
         /** Set by MainActivity right before startService; called once on the main thread. */
         var onStartResult: ((Boolean) -> Unit)? = null
+
+        /** Token of the MainActivity that last started the service. */
+        var owner: Any? = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

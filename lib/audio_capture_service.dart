@@ -19,6 +19,11 @@ Uint8List convertToPcm16Le(Float32List samples) {
 
 const int kRequestedSampleRate = 16000;
 
+/// How long a start waits for the first audio frame before it fails. The
+/// plugin default of 1s is too short on a slow device: first frames took up to
+/// 2.1s, and 10s right after boot (API 35 emulator, 2026-12-26).
+const Duration kFirstFrameTimeout = Duration(seconds: 5);
+
 class AudioCaptureStats {
   final bool isCapturing;
   final int frameCount;
@@ -106,7 +111,12 @@ class AudioCaptureService {
     _onAudioFrame = onAudioFrame;
     _resetStats();
     _isCapturing = true;
-    await _plugin.start(listener, onError, sampleRate: kRequestedSampleRate);
+    await _plugin.start(
+      listener,
+      onError,
+      sampleRate: kRequestedSampleRate,
+      firstDataTimeout: kFirstFrameTimeout,
+    );
     logD('mic capture start: ${stats.toString()}');
   }
 

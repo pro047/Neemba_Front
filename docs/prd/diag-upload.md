@@ -70,7 +70,8 @@
 2. **installId 와 업로드 커서(ackedMaxSeq)는 진단 폴더의 작은 JSON 상태 파일 하나에 저장한다.**
    installId 는 최초 실행 때 `Random.secure()` 로 만든 UUID v4. 시작 시 다음 seq = max(디스크 최대 seq, 저장된 커서) + 1.
    상태 파일 쓰기도 임시 파일 → rename 으로 교체한다.
-3. **appVersion 은 보내지 않는다** (선택 필드, 패키지 추가 회피).
+3. ~~**appVersion 은 보내지 않는다** (선택 필드, 패키지 추가 회피).~~
+   → 번복 (사용자 결정 2026-12-25): 패키지 추가 없이 기존 네이티브 채널로 읽어 보낸다. 정본은 `docs/prd/diag-app-version.md`.
 4. **URL 마스킹은 기록 시점에 적용한다.** `_format`(또는 동등 지점)에서 모든 값의 `sessionId=<값>` 을 `maskId` 결과로 바꿔
    디스크에도 전체 sessionId 가 남지 않게 한다. 실제 dart:io `WebSocketException` 메시지를 테스트에서 실측해 입력으로 쓴다.
 5. **업로드 주소는 `${ApiConfig.httpUrl}/api/diagnostics/client-logs`.**
@@ -86,7 +87,7 @@
 
 ## 범위 밖
 - 리뷰 항목 A(이미 완료)·B·D·E (연결 상태 표시, 탭 생명주기, TTS 등), 2번 재시도 예산, 6번 백그라운드.
-- appVersion 수집, 인증, 서버 쪽 변경.
+- 인증, 서버 쪽 변경. (appVersion 수집은 2026-12-25 에 `diag-app-version` 으로 분리)
 - Gradle/AGP/Kotlin 상향.
 
 ## 완료 조건

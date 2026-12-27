@@ -16,6 +16,11 @@ const int kUploadMaxLineChars = 4000;
 const int kUploadMinBodyBytes = 32 * 1024;
 const Duration kUploadTimeout = Duration(seconds: 15);
 
+/// Server limit for `appVersion`. A longer value would get the batch a 422,
+/// and a 422 batch is never resent.
+const int kUploadMaxAppVersionChars = 64;
+const Duration kAppVersionTimeout = Duration(seconds: 2);
+
 /// Events that start an upload. `diag.upload` is deliberately absent, or every
 /// upload would trigger the next one.
 const Set<String> kUploadTriggerEvents = {
@@ -39,10 +44,24 @@ String clampLineForUpload(String line, {int maxChars = kUploadMaxLineChars}) {
   return line.substring(0, endsOnLead ? maxChars - 1 : maxChars);
 }
 
-/// `{"installId": ..., "entries": [{"seq": n, "line": "..."}, ...]}`.
-String encodeUploadBody(String installId, List<DiagnosticEntry> batch) =>
+/// [version] when the server accepts it, otherwise null.
+String? uploadableAppVersion(String? version) =>
+    version == null ||
+            version.isEmpty ||
+            version.length > kUploadMaxAppVersionChars
+        ? null
+        : version;
+
+/// `{"installId": ..., "appVersion": "1.3.0+5", "entries": [{"seq": n,
+/// "line": "..."}, ...]}`. The `appVersion` key is absent when null.
+String encodeUploadBody(
+  String installId,
+  List<DiagnosticEntry> batch, {
+  String? appVersion,
+}) =>
     jsonEncode({
       'installId': installId,
+      if (appVersion != null) 'appVersion': appVersion,
       'entries': [
         for (final entry in batch) {'seq': entry.seq, 'line': entry.line},
       ],
@@ -54,12 +73,15 @@ String encodeUploadBody(String installId, List<DiagnosticEntry> batch) =>
 List<List<DiagnosticEntry>> splitIntoBatches(
   List<DiagnosticEntry> entries, {
   required String installId,
+  String? appVersion,
   int maxEntries = kUploadMaxEntries,
   int maxBytes = kUploadMaxBodyBytes,
 }) {
   // Sizes are accumulated per entry: re-encoding the whole batch on every
   // append would be quadratic in the batch size.
-  final skeleton = utf8.encode(encodeUploadBody(installId, const [])).length;
+  final skeleton = utf8
+      .encode(encodeUploadBody(installId, const [], appVersion: appVersion))
+      .length;
   final batches = <List<DiagnosticEntry>>[];
   var batch = <DiagnosticEntry>[];
   var bytes = skeleton;
@@ -132,6 +154,8 @@ class DiagnosticsUploader {
     required this.diagnostics,
     required this.endpoint,
     http.Client? client,
+    this.readAppVersion,
+    this.appVersionTimeout = kAppVersionTimeout,
     this.timeout = kUploadTimeout,
     this.maxEntries = kUploadMaxEntries,
     this.maxBytes = kUploadMaxBodyBytes,
@@ -147,6 +171,11 @@ class DiagnosticsUploader {
 
   final Diagnostics diagnostics;
   final Uri endpoint;
+
+  /// Reads the installed version. Null, a failure or a timeout only leaves
+  /// `appVersion` out of the body.
+  final Future<String?> Function()? readAppVersion;
+  final Duration appVersionTimeout;
   final Duration timeout;
   final int maxEntries;
   final int maxBytes;
@@ -181,12 +210,25 @@ class DiagnosticsUploader {
     }
   }
 
+  Future<String?> _resolveAppVersion() async {
+    final read = readAppVersion;
+    if (read == null) return null;
+    try {
+      return uploadableAppVersion(await read().timeout(appVersionTimeout));
+    } catch (error) {
+      logD('app version unavailable for upload: $error');
+      return null;
+    }
+  }
+
   Future<UploadRunResult> _run(String reason) async {
     final state = diagnostics.state;
     if (state == null) {
       return const UploadRunResult(status: UploadRunStatus.unavailable);
     }
 
+    // Resolved once per run: the split sizes and every request must agree.
+    final appVersion = await _resolveAppVersion();
     final collected = await diagnostics.entriesAfter(state.ackedMaxSeq);
     final entries = [
       for (final entry in collected)
@@ -196,6 +238,7 @@ class DiagnosticsUploader {
       splitIntoBatches(
         entries,
         installId: state.installId,
+        appVersion: appVersion,
         maxEntries: maxEntries,
         maxBytes: maxBytes,
       ),
@@ -218,7 +261,11 @@ class DiagnosticsUploader {
             .post(
               endpoint,
               headers: const {'Content-Type': 'application/json'},
-              body: encodeUploadBody(state.installId, batch),
+              body: encodeUploadBody(
+                state.installId,
+                batch,
+                appVersion: appVersion,
+              ),
             )
             .timeout(timeout);
         status = response.statusCode;

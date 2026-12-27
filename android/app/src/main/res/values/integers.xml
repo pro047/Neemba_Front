@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- android:configChanges of MainActivity. An integer because aapt2 rejects
+         flags without a public name, and Samsung sends one of those (0x01000000)
+         when Settings toggles bold text.
+
+         assetsPaths          0x80000000
+         fontScale            0x40000000
+         fontWeightAdjustment 0x10000000
+         Samsung bold text    0x01000000
+         layoutDirection      0x00002000
+         density              0x00001000
+         smallestScreenSize   0x00000800
+         screenSize           0x00000400
+         uiMode               0x00000200
+         screenLayout         0x00000100
+         orientation          0x00000080
+         keyboardHidden       0x00000020
+         keyboard             0x00000010
+         locale               0x00000004 -->
+    <integer name="main_activity_config_changes">0xd1003fb4</integer>
+</resources>
