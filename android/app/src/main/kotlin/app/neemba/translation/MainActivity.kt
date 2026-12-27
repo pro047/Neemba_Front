@@ -38,6 +38,7 @@ class MainActivity : FlutterActivity() {
     private val startupWroteDeniedKey = "startup_wrote_denied"
     private var pendingMicBefore: Boolean = false
     private var pendingMicDeniedBefore: Boolean = false
+    private val listenOwner = Any()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         // One dialog batch for everything the app needs up front. Dart does not
@@ -100,6 +101,17 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // The Dart session dies with the engine without running its own cleanup.
+    // The owner check matters because a finished activity can be destroyed after
+    // a newer one has already started its own session.
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        if (ListenService.owner === listenOwner) {
+            ListenService.owner = null
+            stopService(Intent(this, ListenService::class.java))
+        }
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun installedVersionName(): String? =
@@ -359,6 +371,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         try {
+            ListenService.owner = listenOwner
             // startService, not startForegroundService: see DESIGN §1.1.
             startService(
                 Intent(this, ListenService::class.java)
